@@ -1,0 +1,355 @@
+#
+# Model3NX2: Supermodel for the Nintendo Switch 2 (kaiHEN, standalone .nro)
+#
+# Modified from Makefile.switch of SuperModel NX 1.5.3 (December 2026).
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Requirements: devkitPro pacman and the Switch 2 devkit
+# (https://github.com/ouncebrew/ounce-devkit),
+# with the packages switch-dev, switch-sdl2, switch-zlib and switch-curl
+#
+# Build:
+#   make -f Makefile.switch2 -j$(nproc)
+#   make -f Makefile.switch2 NXLINK=1     # stdout/stderr to `nxlink -s` on the PC
+#   make -f Makefile.switch2 NO_JIT=1     # PowerPC interpreter only
+#   make -f Makefile.switch2 DEBUG=1      # -O1 -g
+#   make -f Makefile.switch2 clean
+#
+# Output: build/switch2/model3nx2.nro -> copy to sdmc:/switch/model3nx2/
+# ROMs go in sdmc:/switch/model3nx2/ROMs/ (MAME-style zips, e.g. scud.zip).
+#
+
+ifeq ($(strip $(DEVKITPRO)),)
+$(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
+endif
+
+include $(DEVKITPRO)/libounce/switch2_rules
+
+#---------------------------------------------------------------------------------
+# App metadata
+#---------------------------------------------------------------------------------
+APP_TITLE   := Model3NX2
+APP_AUTHOR  := porkchopkiller
+APP_VERSION := 1.0.0
+ICON        := $(firstword $(wildcard Switch2/icon.jpg) $(LIBNX)/default_icon.jpg)
+
+BUILD       := build/switch2
+OUTPUT      := $(BUILD)/model3nx2
+ROMFS_DIR   := $(BUILD)/romfs
+
+#---------------------------------------------------------------------------------
+# Options
+#---------------------------------------------------------------------------------
+NXLINK ?= 0
+NO_JIT ?= 0
+DEBUG  ?= 0
+
+#---------------------------------------------------------------------------------
+# Sources
+#---------------------------------------------------------------------------------
+SOURCES_C := \
+	Src/Pkgs/unzip.c \
+	Src/Pkgs/ioapi.c \
+	Src/CPU/68K/Musashi/m68kcpu.c \
+	Src/CPU/68K/Musashi/generated/m68kops.c \
+	Src/CPU/68K/Musashi/generated/m68kopac.c \
+	Src/CPU/68K/Musashi/generated/m68kopdm.c \
+	Src/CPU/68K/Musashi/generated/m68kopnz.c \
+	Src/OSD/Switch/SwitchJit.c \
+	Src/OSD/Switch/glad/src/gl.c
+
+SOURCES_CXX := \
+	Src/CPU/PowerPC/PPCDisasm.cpp \
+	Src/BlockFile.cpp \
+	Src/Model3/93C46.cpp \
+	Src/Util/BitRegister.cpp \
+	Src/Model3/JTAG.cpp \
+	Src/Pkgs/imgui/imgui.cpp \
+	Src/Pkgs/imgui/imgui_draw.cpp \
+	Src/Pkgs/imgui/imgui_tables.cpp \
+	Src/Pkgs/imgui/imgui_widgets.cpp \
+	Src/Pkgs/imgui/imgui_impl_opengl3.cpp \
+	Src/Pkgs/imgui/imgui_impl_sdl2.cpp \
+	Src/Graphics/Legacy3D/Error.cpp \
+	Src/Graphics/Shader.cpp \
+	Src/Graphics/GLSLVersion.cpp \
+	Src/Model3/Real3D.cpp \
+	Src/Graphics/Legacy3D/Legacy3D.cpp \
+	Src/Graphics/Legacy3D/Models.cpp \
+	Src/Graphics/Legacy3D/TextureRefs.cpp \
+	Src/Graphics/New3D/New3D.cpp \
+	Src/Graphics/New3D/Mat4.cpp \
+	Src/Graphics/New3D/Model.cpp \
+	Src/Graphics/New3D/PolyHeader.cpp \
+	Src/Graphics/New3D/TextureBank.cpp \
+	Src/Graphics/New3D/VBO.cpp \
+	Src/Graphics/New3D/Vec.cpp \
+	Src/Graphics/New3D/R3DShader.cpp \
+	Src/Graphics/New3D/R3DFloat.cpp \
+	Src/Graphics/New3D/R3DScrollFog.cpp \
+	Src/Graphics/New3D/R3DFrameBuffers.cpp \
+	Src/Graphics/New3D/GLSLShader.cpp \
+	Src/Graphics/FBO.cpp \
+	Src/Graphics/SuperAA.cpp \
+	Src/Graphics/Render2D.cpp \
+	Src/Model3/TileGen.cpp \
+	Src/Model3/Model3.cpp \
+	Src/Model1/I8251.cpp \
+	Src/CPU/PowerPC/ppc.cpp \
+	Src/Model3/SoundBoard.cpp \
+	Src/Sound/SCSP.cpp \
+	Src/Sound/SCSPDSP.cpp \
+	Src/CPU/68K/68K.cpp \
+	Src/Model3/DSB.cpp \
+	Src/CPU/Z80/Z80.cpp \
+	Src/Model3/IRQ.cpp \
+	Src/Model3/53C810.cpp \
+	Src/Model3/PCI.cpp \
+	Src/Model3/RTC72421.cpp \
+	Src/Model3/DriveBoard/DriveBoard.cpp \
+	Src/Model3/DriveBoard/WheelBoard.cpp \
+	Src/Model3/DriveBoard/JoystickBoard.cpp \
+	Src/Model3/DriveBoard/SkiBoard.cpp \
+	Src/Model3/DriveBoard/BillBoard.cpp \
+	Src/Model3/DriveBoard/Z80CTC.cpp \
+	Src/Model3/MPC10x.cpp \
+	Src/Inputs/Input.cpp \
+	Src/Inputs/Inputs.cpp \
+	Src/Inputs/InputSource.cpp \
+	Src/Inputs/InputSystem.cpp \
+	Src/Inputs/InputTypes.cpp \
+	Src/Inputs/MultiInputSource.cpp \
+	Src/OSD/Outputs.cpp \
+	Src/Sound/MPEG/MpegAudio.cpp \
+	Src/Model3/Crypto.cpp \
+	Src/OSD/Logger.cpp \
+	Src/Util/Format.cpp \
+	Src/Util/NewConfig.cpp \
+	Src/Util/ByteSwap.cpp \
+	Src/Util/ConfigBuilders.cpp \
+	Src/GameLoader.cpp \
+	Src/Pkgs/tinyxml2.cpp \
+	Src/ROMSet.cpp \
+	Src/OSD/SDL/Main.cpp \
+	Src/OSD/SDL/Audio.cpp \
+	Src/OSD/SDL/Thread.cpp \
+	Src/OSD/SDL/SDLInputSystem.cpp \
+	Src/OSD/SDL/Crosshair.cpp \
+	Src/OSD/SDL/Gui.cpp \
+	Src/OSD/Switch/FileSystemPath.cpp \
+	Src/OSD/Switch/SwitchPlatform.cpp \
+	Src/OSD/Switch/SwitchGL.cpp \
+	Src/OSD/Switch/SwitchProfile.cpp \
+	Src/OSD/Switch/InGameMenu.cpp \
+	Src/OSD/Switch/SwitchAim.cpp \
+	Src/OSD/Switch/ControllerTab.cpp \
+	Src/OSD/Switch/ButtonsTab.cpp \
+	Src/OSD/Switch/SwitchPads.cpp \
+	Src/OSD/Switch/GameButtons.cpp \
+	Src/OSD/Switch/GameSettings.cpp \
+	Src/OSD/Switch/ControllerScreen.cpp \
+	Src/OSD/Switch/Updater.cpp \
+	Src/OSD/Switch/UpdateScreen.cpp \
+	Src/OSD/Switch/CoverNames.cpp \
+	Src/OSD/Switch/SidePicture.cpp \
+	Src/OSD/Switch/SideArt.cpp \
+	Src/OSD/Switch/SwitchDisplay.cpp \
+	Src/OSD/Switch/DockedBoost.cpp \
+	Src/OSD/Switch/PlayOptions.cpp \
+	Src/OSD/Switch/Rows.cpp \
+	Src/OSD/Switch/Covers.cpp \
+	Src/OSD/Switch/ControlsScreen.cpp \
+	Src/OSD/Switch/GamePresets.cpp \
+	Src/OSD/Switch/Themes.cpp \
+	Src/OSD/Switch/MenuPads.cpp \
+	Src/OSD/Switch/RawGyro.cpp \
+	Src/OSD/Switch/Notice.cpp \
+	Src/OSD/Switch/LogFiles.cpp \
+	Src/OSD/Switch/RunState.cpp \
+	Src/OSD/Switch/RomCheck.cpp \
+	Src/OSD/Switch/RomScreen.cpp \
+	Src/Network/SimNetBoard.cpp \
+	Src/OSD/Switch/CabinetLink.cpp \
+	Src/OSD/Switch/GameShare.cpp \
+	Src/OSD/Switch/GuestConsole.cpp \
+	Src/OSD/Switch/GuestScreen.cpp
+
+ifneq ($(strip $(NO_JIT)),1)
+SOURCES_CXX += Src/CPU/PowerPC/Jit/JitArm64.cpp
+endif
+
+# GameShare runs a second cabinet for the other console: a second copy of the
+# emulator (see Src/OSD/Switch/GuestCopy.h). It is made of the same objects,
+# without the front end, and of GuestCopy.cpp, which stands in for that.
+GUEST_CXX := \
+	Src/OSD/Switch/GuestCopy.cpp \
+	Src/OSD/Switch/CabinetLink.cpp \
+	Src/OSD/Switch/GameButtons.cpp \
+	Src/OSD/Switch/SwitchGL.cpp \
+	Src/OSD/Switch/SwitchProfile.cpp \
+	Src/OSD/SDL/Audio.cpp \
+	Src/OSD/SDL/Thread.cpp \
+	Src/OSD/Outputs.cpp \
+	Src/BlockFile.cpp \
+	Src/ROMSet.cpp \
+	$(filter Src/CPU/% Src/Model1/% Src/Model3/% Src/Network/% Src/Sound/% Src/Inputs/% Src/Util/%,$(SOURCES_CXX)) \
+	$(filter Src/Graphics/%,$(SOURCES_CXX)) \
+	Src/Pkgs/tinyxml2.cpp
+GUEST_C := $(filter Src/CPU/%,$(SOURCES_C)) Src/OSD/Switch/SwitchJit.c Src/OSD/Switch/glad/src/gl.c
+GUEST_OFILES := $(GUEST_C:%.c=$(BUILD)/obj/%.o) $(GUEST_CXX:%.cpp=$(BUILD)/obj/%.o)
+GUEST_OBJECT := $(BUILD)/obj/guestcopy.o
+
+# After a game the program starts anew without ending (StartAnew.h). These files
+# belong to what stays; the variables of all the others are reset for it.
+STAY_C   := Src/OSD/Switch/LentMemory.c Src/OSD/Switch/ThreadStacks.c
+STAY_CXX := Src/OSD/Switch/StartAnew.cpp Src/OSD/Switch/Handover.cpp Src/OSD/Switch/GpuSession.cpp
+STAY_OFILES := $(STAY_C:%.c=$(BUILD)/stay/%.o) $(STAY_CXX:%.cpp=$(BUILD)/stay/%.o)
+
+OFILES := $(SOURCES_C:%.c=$(BUILD)/obj/%.o) $(SOURCES_CXX:%.cpp=$(BUILD)/obj/%.o) $(GUEST_OBJECT) $(STAY_OFILES)
+DEPS   := $(patsubst %.o,%.d,$(filter-out $(GUEST_OBJECT),$(OFILES)) $(GUEST_OFILES))
+
+#---------------------------------------------------------------------------------
+# Flags
+#---------------------------------------------------------------------------------
+ARCH     := $(SWITCH2_CPU) -mtp=soft -fPIE
+
+# MINIZIP_FOPEN_NO_64: newlib has no fopen64/ftello64/fseeko64 (off_t is
+# already 64-bit), so minizip uses the plain functions.
+# IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS: no fork()/waitpid() to open URLs with.
+#
+# Src/OSD/Switch/include comes first: its GL/glew.h and GL/gl.h replace the
+# system ones with glad.
+INCLUDES := \
+	-ISrc/OSD/Switch/include \
+	-ISrc/OSD/Switch/glad/include \
+	-I. \
+	-ISrc \
+	-ISrc/OSD \
+	-ISrc/OSD/SDL \
+	-ISrc/Pkgs \
+	-ISrc/CPU/68K/Musashi \
+	-ISrc/CPU/68K/Musashi/generated \
+	-I$(PORTLIBS_SWITCH2)/include \
+	-I$(PORTLIBS)/include \
+	-I$(PORTLIBS)/include/SDL2 \
+	-I$(LIBNX)/include
+
+DEFINES := -D__SWITCH__ -D__SWITCH2__ -DSWITCH_APP_VERSION='"$(APP_VERSION)"' -DSUPERMODEL_OSD_SDL -DLSB_FIRST -DARM -DINLINE=inline -DNET_BOARD \
+	-DPSS_STYLE=1 -DHAVE_ZLIB -DGLEW_STATIC -DNDEBUG \
+	-DMINIZIP_FOPEN_NO_64 -DIMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS
+
+ifneq ($(strip $(NO_JIT)),1)
+DEFINES += -DHAVE_PPC_JIT
+endif
+ifeq ($(strip $(NXLINK)),1)
+DEFINES += -DSWITCH_NXLINK
+endif
+
+ifeq ($(strip $(DEBUG)),1)
+OPT := -O1 -g
+else
+OPT := -O3 -ffast-math -fomit-frame-pointer
+endif
+
+CFLAGS   := $(ARCH) $(OPT) -ffunction-sections -Wall -Wno-unused $(DEFINES) $(INCLUDES) -std=gnu11
+CXXFLAGS := $(ARCH) $(OPT) -ffunction-sections -Wall -Wno-unused $(DEFINES) $(INCLUDES) -std=gnu++17
+
+# ImGui's OpenGL3 back end: use glad instead of its built-in loader, which
+# would dlopen() a libGL that does not exist on the Switch.
+$(BUILD)/obj/Src/Pkgs/imgui/imgui_impl_opengl3.o: CXXFLAGS += -DIMGUI_IMPL_OPENGL_LOADER_CUSTOM -include glad/gl.h
+
+ASFLAGS  := -g $(ARCH)
+# --wrap: see LentMemory.c, ThreadStacks.h, ControllerScreen.cpp, the end of RunState.cpp, GpuSession.h and Handover.cpp
+WRAPS    := tmemClose __syscall_thread_create abort exit __assert_func diagAbortWithResult hidLaShowControllerSupportForSystem \
+            gsvGpuCreateSlotEvent gsvGpuOpenWorker gsvGpuClose __nx_win_exit condvarWaitTimeout
+LDFLAGS   = -specs=$(BUILD)/program.specs -g $(ARCH) -Wl,-Map,$(OUTPUT).map $(WRAPS:%=-Wl,--wrap=%)
+
+# SDL2 and zlib are devkitPro's Switch libraries. SDL2 pulls in EGL, glapi and
+# drm_nouveau: OVERLAY_LIBPATHS comes first at link time, so they are OunceVK's
+# (OpenGL through Zink on its Vulkan driver), not switch-mesa's.
+# Named here rather than asked of pkg-config: without devkitPro's wrapper that
+# would be the PC's pkg-config, answering for the PC's SDL2.
+# -lcurl: the updater. It has no TLS library of its own: devkitPro builds it for
+# the console's, which also has the list of certificates to trust.
+# -lkaihen: the recompiler's code memory (SwitchJit.c). Before -lnx.
+LIBS     := -lSDL2 -lcurl -lEGL -lglapi -ldrm_nouveau -lz -lkaihen -lnx -lm
+LIBPATHS := -L$(PORTLIBS)/lib -L$(LIBNX)/lib
+
+NROFLAGS  = --icon=$(ICON) --nacp=$(OUTPUT).nacp --romfsdir=$(ROMFS_DIR)
+
+#---------------------------------------------------------------------------------
+# Rules
+#---------------------------------------------------------------------------------
+.PHONY: all clean romfs
+
+all: $(OUTPUT).nro
+
+$(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp romfs
+	@elf2nro $(OUTPUT).elf $@ $(NROFLAGS)
+	@echo built ... $(notdir $@)
+
+$(OUTPUT).nacp: Makefile.switch2
+	@mkdir -p $(dir $@)
+	@nacptool --create "$(APP_TITLE)" "$(APP_AUTHOR)" "$(APP_VERSION)" $@
+	@echo built ... $(notdir $@)
+
+# Bundled files, copied to the SD card on first launch (SwitchPlatform.cpp).
+romfs:
+	@mkdir -p $(ROMFS_DIR)/Config $(ROMFS_DIR)/Assets
+	@cp -u Config/Switch2/Supermodel.ini $(ROMFS_DIR)/Config/Supermodel.ini
+	@cp -u Config/Games.xml Config/Music.xml $(ROMFS_DIR)/Config/
+	@cp -u Assets/p1crosshair.bmp Assets/p2crosshair.bmp $(ROMFS_DIR)/Assets/
+	@if [ -f Switch2/logo.bmp ]; then cp -u Switch2/logo.bmp $(ROMFS_DIR)/Assets/; else rm -f $(ROMFS_DIR)/Assets/logo.bmp; fi
+
+# The second copy: one object, in which only GuestCopy.h's names can be seen from
+# outside. Its C++ templates and inline functions must not be merged with those
+# of the first copy, as the linker would do with their groups. They use the
+# variables of their own copy.
+$(GUEST_OBJECT): $(GUEST_OFILES)
+	@echo linking the second copy ...
+	@$(CXX) $(ARCH) -r -nostdlib -Wl,--force-group-allocation $(GUEST_OFILES) -o $(BUILD)/obj/guestcopy-all.o
+	@$(OBJCOPY) --wildcard --keep-global-symbol='guest_copy_*' $(BUILD)/obj/guestcopy-all.o $@
+	@rm -f $(BUILD)/obj/guestcopy-all.o
+
+# libounce's linker script with a place for the variables of the program, and the
+# specs that lead to it. Should libounce's look different one day, the program
+# still works: the homebrew loader then brings the game list back.
+$(BUILD)/program.specs: Switch2/program-ld.awk $(LIBNX)/switch.ld $(LIBNX)/switch.specs Makefile.switch2
+	@mkdir -p $(dir $@)
+	@awk -v objects='*switch2/obj/*.o' -f Switch2/program-ld.awk $(LIBNX)/switch.ld > $(BUILD)/program.ld || \
+		{ echo "note: libounce's linker script looks different: the game list comes back over the homebrew loader"; cp $(LIBNX)/switch.ld $(BUILD)/program.ld; }
+	@sed -E 's#-T +(%:getenv\([^)]*\)|[^ ]+)#-T $(BUILD)/program.ld#' $(LIBNX)/switch.specs > $@
+	@grep -q -e '-T $(BUILD)/program.ld' $@ || cp $(LIBNX)/switch.specs $@
+
+$(OUTPUT).elf: $(OFILES) $(BUILD)/program.specs
+	@echo linking $(notdir $@)
+	@$(CXX) $(LDFLAGS) $(OFILES) $(OVERLAY_LIBPATHS) $(LIBPATHS) $(LIBS) -o $@
+
+# ProgramAtExit: see StartAnew.cpp
+$(BUILD)/obj/%.o: %.c
+	@mkdir -p $(dir $@)
+	@echo $<
+	@$(CC) -MMD -MP $(CFLAGS) -c $< -o $@
+	@$(OBJCOPY) --redefine-sym atexit=ProgramAtExit $@
+
+$(BUILD)/obj/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	@echo $<
+	@$(CXX) -MMD -MP $(CXXFLAGS) -c $< -o $@
+	@$(OBJCOPY) --redefine-sym atexit=ProgramAtExit $@
+
+$(BUILD)/stay/%.o: %.c
+	@mkdir -p $(dir $@)
+	@echo $<
+	@$(CC) -MMD -MP $(CFLAGS) -c $< -o $@
+
+$(BUILD)/stay/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	@echo $<
+	@$(CXX) -MMD -MP $(CXXFLAGS) -c $< -o $@
+
+clean:
+	@echo clean ...
+	@rm -rf $(BUILD)
+
+-include $(DEPS)

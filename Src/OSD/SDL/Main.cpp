@@ -1,0 +1,4045 @@
+/**
+ ** Supermodel
+ ** A Sega Model 3 Arcade Emulator.
+ ** Copyright 2003-2025 The Supermodel Team
+ **
+ ** This file is part of Supermodel.
+ **
+ ** Supermodel is free software: you can redistribute it and/or modify it under
+ ** the terms of the GNU General Public License as published by the Free
+ ** Software Foundation, either version 3 of the License, or (at your option)
+ ** any later version.
+ **
+ ** Supermodel is distributed in the hope that it will be useful, but WITHOUT
+ ** ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ ** FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for
+ ** more details.
+ **
+ ** You should have received a copy of the GNU General Public License along
+ ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
+ **/
+
+/*
+ * Main.cpp
+ *
+ * Main program driver for the SDL port.
+ *
+ * Bugs and Issues to Address
+ * --------------------------
+ * - -gfx-state crashes when ENABLE_DEBUGGER is also enabled:
+ *
+ *    #0  0x00007ff6586392a0 in CSoundBoard::GetDSB (this=0x1128) at Src/Model3/SoundBoard.cpp:552
+ *    #1  0x00007ff6587072cf in Debugger::CSupermodelDebugger::CreateDSBCPUDebug (model3=0x0) at Src/Debugger/SupermodelDebugger.cpp:269
+ *    #2  0x00007ff6587076e9 in Debugger::CSupermodelDebugger::AddCPUs (this=0x185da75df40) at Src/Debugger/SupermodelDebugger.cpp:361
+ *    #3  0x00007ff6586f91a6 in Debugger::CDebugger::Attach (this=0x185da75df40) at Src/Debugger/Debugger.cpp:263
+ *    #4  0x00007ff658705312 in Debugger::CConsoleDebugger::Attach (this=0x185da75df40) at Src/Debugger/ConsoleDebugger.cpp:2707
+ *    #5  0x00007ff65862c6fc in Supermodel (game=..., rom_set=0x6cc8dff0e0, Model3=0x185da7598d0, Inputs=0x185da752590, Outputs=0x0, Debugger=std::shared_ptr<Debugger::CDebugger> (use count 3, weak count 0) = {...})
+ *        at Src/OSD/SDL/Main.cpp:978
+ *    #6  0x00007ff658634ba3 in SDL_main (argc=3, argv=0x185da4e68a0) at Src/OSD/SDL/Main.cpp:2056
+ *    #7  0x00007ff658720141 in main_getcmdline ()
+ *    #8  0x00007ff6585b13b1 in __tmainCRTStartup () at C:/M/mingw-w64-crt-git/src/mingw-w64/mingw-w64-crt/crt/crtexe.c:321
+ *    #9  0x00007ff6585b14e6 in mainCRTStartup () at C:/M/mingw-w64-crt-git/src/mingw-w64/mingw-w64-crt/crt/crtexe.c:202
+ * - Need to address all the stale TO-DOs below and clear them out :)
+ *
+ * To Do Before Next Release
+ * -------------------------
+ * - Thoroughly test config system (do overrides work as expected? XInput
+ *   force settings?)
+ * - Remove all occurrences of "using namespace std" from Nik's code.
+ * - Standardize variable naming (recently introduced vars_like_this should be
+ *   converted back to varsLikeThis).
+ * - Update save state file revision (strings > 1024 chars are now supported).
+ * - Fix BlockFile.cpp to use fstream!
+ * - Check to make sure save states use explicitly-sized types for 32/64-bit
+ *   compatibility (i.e., size_t, int, etc. not allowed).
+ * - Make sure quitting while paused works.
+ * - Add UI keys for balance setting?
+ * - 5.1 audio support?
+ *
+ * Compile-Time Options
+ * --------------------
+ * - SUPERMODEL_WIN32: Define this if compiling on Windows.
+ * - SUPERMODEL_OSX: Define this if compiling on Mac OS X.
+ * - SUPERMODEL_DEBUGGER: Enable the debugger.
+ * - DEBUG: Debug mode (use with caution, produces large logs of game behavior)
+ */
+
+#include <new>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <cstdarg>
+#include <memory>
+#include <vector>
+#include <algorithm>
+#include <GL/glew.h>
+
+#ifdef SUPERMODEL_WIN32
+#include "DirectInputSystem.h"
+#include "WinOutputs.h"
+#endif
+
+#include "Supermodel.h"
+#include "Util/Format.h"
+#include "Util/NewConfig.h"
+#include "Util/ConfigBuilders.h"
+#include "OSD/FileSystemPath.h"
+#include "GameLoader.h"
+#include "SDLInputSystem.h"
+#include "SDLIncludes.h"
+#include "Debugger/SupermodelDebugger.h"
+#include "Graphics/Legacy3D/Legacy3D.h"
+#include "Graphics/New3D/New3D.h"
+#include "Model3/IEmulator.h"
+#include "Model3/Model3.h"
+#include "OSD/Audio.h"
+#include "Graphics/New3D/VBO.h"
+#include "Graphics/SuperAA.h"
+#include "Sound/MPEG/MpegAudio.h"
+
+#include <iostream>
+#include "Util/BMPFile.h"
+#include "OSD/libretro/LibretroNvramSettings.h"   // gun calibration fix-up (The Lost World)
+
+#include "Crosshair.h"
+#include "OSD/DefaultConfigFile.h"
+#include "Gui.h"
+#include "OSD/Switch/SwitchGLDebug.h"
+#ifdef __SWITCH__
+#include "OSD/Switch/SwitchProfile.h"
+#include "OSD/Switch/InGameMenu.h"
+#endif
+#ifdef __SWITCH__
+#include "OSD/Switch/SwitchPlatform.h"
+#include "OSD/Switch/SwitchJit.h"
+#endif
+#ifdef __SWITCH2__
+#include "OSD/Switch/AimConfig.h"
+#include "OSD/Switch/CabinetSetup.h"
+#include "OSD/Switch/GameButtons.h"
+#include "OSD/Switch/GameSettings.h"
+#include "OSD/Switch/GameShare.h"
+#include "OSD/Switch/ControllerScreen.h"
+#include "OSD/Switch/IniUpdate.h"
+#include "OSD/Switch/DockedBoost.h"
+#include "OSD/Switch/Notice.h"
+#include "OSD/Switch/LogFiles.h"
+#include "OSD/Switch/RunState.h"
+#include "OSD/Switch/SideArt.h"
+#include "OSD/Switch/ThreadStacks.h"
+#include "OSD/Switch/Handover.h"
+#include "OSD/Switch/StartAnew.h"
+#include "OSD/Switch/PlayOptions.h"
+#include "OSD/Switch/Themes.h"
+#include "OSD/Switch/ControlsScreen.h"
+#include "OSD/Switch/GamePresets.h"
+#include "OSD/Switch/SwitchDisplay.h"
+#endif
+#ifdef HAVE_PPC_JIT
+#include "CPU/PowerPC/ppc.h"   // ppc_set_jit_enabled()
+#endif
+
+
+/******************************************************************************
+ Global Run-time Config
+******************************************************************************/
+
+static const std::string s_analysisPath = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Analysis);
+static const std::string s_configFilePath = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Config) << "Supermodel.ini";
+static const std::string s_gameXMLFilePath = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Config) << "Games.xml";
+static const std::string s_musicXMLFilePath = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Config) << "Music.xml";
+static const std::string s_logFilePath = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Log) << "Supermodel.log";
+
+static Util::Config::Node s_runtime_config("Global");
+
+
+/******************************************************************************
+ Display Management
+******************************************************************************/
+
+SDL_Window *s_window = nullptr;
+
+#ifdef __SWITCH__
+static SDL_GLContext s_glContext = nullptr;
+
+// Whether to wait for the screen: on Switch 2 this can depend on the dock
+static int SwapInterval()
+{
+#ifdef __SWITCH2__
+  return PlayOptions::WaitsForScreen(PlayOptions::ReadVSync(s_runtime_config), SwitchDisplay::Docked()) ? 1 : 0;
+#else
+  return s_runtime_config["VSync"].ValueAsDefault<bool>(false) ? 1 : 0;
+#endif
+}
+
+// SDL's Switch driver rebuilds the EGL surface when the window is resized or
+// changes mode, and the context does not always end up current again (OpenGL
+// then returns nothing). Bind it explicitly; unbinding first gets past SDL's
+// "already current" shortcut.
+static void SwitchRebindGL(const char *where)
+{
+  if (!s_window || !s_glContext)
+    return;
+  SDL_GL_MakeCurrent(s_window, nullptr);
+  if (SDL_GL_MakeCurrent(s_window, s_glContext) != 0)
+    ErrorLog("Unable to make the OpenGL context current after %s: %s", where, SDL_GetError());
+  else if (glad_glGetString != nullptr && glGetString(GL_VERSION) == nullptr)   // GL functions may not be loaded yet
+    ErrorLog("No OpenGL context after %s.", where);
+
+  // The EGL surface may have been rebuilt, which brings back the default swap
+  // interval (1, set by the game list): apply the VSync setting again.
+  const int interval = SwapInterval();
+  if (SDL_GL_SetSwapInterval(interval) != 0)
+    ErrorLog("Unable to set swap interval %d after %s: %s", interval, where, SDL_GetError());
+}
+#endif
+
+/*
+ * Position and size of rectangular region within OpenGL display to render to.
+ * Unlike the config tree, these end up containing the actual resolution (and
+ * computed offsets within the viewport) that will be rendered based on what
+ * was obtained from SDL.
+ */
+static unsigned  xOffset, yOffset;      // offset of renderer output within OpenGL viewport
+static unsigned  xRes, yRes;            // renderer output resolution (can be smaller than GL viewport)
+static unsigned  totalXRes, totalYRes;  // total resolution (the whole GL viewport)
+static int aaValue = 1;                 // default is 1 which is no aa
+static float renderScale = 1.0f;        // RenderScale / 100: < 1 renders below window size and upscales (only without supersampling)
+static int renderScaleFilter = 1;       // RenderScaleFilter: 0 bilinear, 1 Catmull-Rom
+
+// Window-space size or position -> render target space (supersampling or reduced render scale).
+// Must round like SuperAA::Init so the render target and the renderers agree.
+static unsigned RenderSize(unsigned v)
+{
+  if (aaValue > 1)
+    return v * aaValue;
+  return (unsigned)(v * renderScale + 0.5f);
+}
+static CRTcolor CRTcolors = CRTcolor::None; // default to no gamma/color adaption being done
+
+static void ReadPictureSettings()
+{
+  aaValue = s_runtime_config["Supersampling"].ValueAs<int>();
+  renderScale = std::max(25, std::min(100, s_runtime_config["RenderScale"].ValueAsDefault<int>(100))) / 100.0f;
+  renderScaleFilter = s_runtime_config["RenderScaleFilter"].ValueAsDefault<int>(1) == 0 ? 0 : 1;
+  if (renderScale < 1.0f)
+    InfoLog("Render scale: %d%% of the window size, %s upscale%s", (int)(renderScale * 100.0f + 0.5f),
+            renderScaleFilter ? "Catmull-Rom" : "bilinear", aaValue > 1 ? "; ignored because Supersampling > 1" : "");
+  CRTcolors = (CRTcolor)s_runtime_config["CRTcolors"].ValueAs<int>();
+}
+
+/*
+ * Crosshair stuff
+ */
+static CCrosshair* s_crosshair = nullptr;
+
+static Result SetGLGeometry(unsigned *xOffsetPtr, unsigned *yOffsetPtr, unsigned *xResPtr, unsigned *yResPtr, unsigned *totalXResPtr, unsigned *totalYResPtr, bool keepAspectRatio)
+{
+  // What resolution did we actually get?
+  int actualWidth;
+  int actualHeight;
+  SDL_GetWindowSize(s_window, &actualWidth, &actualHeight);
+  *totalXResPtr = actualWidth;
+  *totalYResPtr = actualHeight;
+
+  // If required, fix the aspect ratio of the resolution that the user passed to match Model 3 ratio
+  float xResF = float(*xResPtr);
+  float yResF = float(*yResPtr);
+  if (keepAspectRatio)
+  {
+    float model3Ratio = float(496.0/384.0);
+    if (yResF < (xResF/model3Ratio))
+      xResF = yResF*model3Ratio;
+    if (xResF < (yResF*model3Ratio))
+      yResF = xResF/model3Ratio;
+  }
+
+  // Center the visible area
+  *xOffsetPtr = (*xResPtr - (unsigned) xResF)/2;
+  *yOffsetPtr = (*yResPtr - (unsigned) yResF)/2;
+
+  // If the desired resolution is smaller than what we got, re-center again
+  if (int(*xResPtr) < actualWidth)
+    *xOffsetPtr += (actualWidth - *xResPtr)/2;
+  if (int(*yResPtr) < actualHeight)
+    *yOffsetPtr += (actualHeight - *yResPtr)/2;
+
+  // OpenGL initialization
+  glViewport(0,0,*xResPtr,*yResPtr);
+  glClearColor(0.0,0.0,0.0,0.0);
+  glClearDepth(1.0);
+  glDepthFunc(GL_LESS);
+  glEnable(GL_DEPTH_TEST);
+  glDisable(GL_CULL_FACE);
+
+  // Clear both buffers to ensure a black border
+  for (int i = 0; i < 3; i++)
+  {
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    SDL_GL_SwapWindow(s_window);
+  }
+
+  // Write back resolution parameters
+  *xResPtr = (unsigned) xResF;
+  *yResPtr = (unsigned) yResF;
+
+  UINT32 correction = (UINT32)(((*yResPtr / 384.) * 2.) + 0.5); // due to the 2D layer compensation (2 pixels off)
+
+  glEnable(GL_SCISSOR_TEST);
+
+  // Scissor box (to clip visible area)
+  if (s_runtime_config["WideScreen"].ValueAsDefault<bool>(false))
+  {
+    glScissor(RenderSize(0), RenderSize(correction), RenderSize(*totalXResPtr), RenderSize(*totalYResPtr - (correction * 2)));
+  }
+  else
+  {
+    glScissor(RenderSize(*xOffsetPtr + correction), RenderSize(*yOffsetPtr + correction), RenderSize(*xResPtr - (correction * 2)), RenderSize(*yResPtr - (correction * 2)));
+  }
+  return Result::OKAY;
+}
+
+static void GLAPIENTRY DebugCallback(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar* message, const void* userParam)
+{
+    printf("OGLDebug:: 0x%X: %s\n", id, message);
+}
+
+// In windows with an nvidia card (sorry not tested anything else) you can customise the resolution.
+// This also allows you to set a totally custom refresh rate. Apparently you can drive most monitors at
+// 57.5fps with no issues. Anyway this code will automatically pick up your custom refresh rate, and set it if it exists.
+// If it doesn't exist, then it'll probably just default to 60 or whatever your refresh rate is.
+static void SetFullScreenRefreshRate()
+{
+    float refreshRateHz = std::abs(s_runtime_config["RefreshRate"].ValueAs<float>());
+
+    if (refreshRateHz > 57.f && refreshRateHz < 58.f) {
+
+        int display_in_use = 0; /* Only using first display */
+
+        int display_mode_count = SDL_GetNumDisplayModes(display_in_use);
+        if (display_mode_count < 1) {
+            return;
+        }
+
+        for (int i = 0; i < display_mode_count; ++i) {
+
+            SDL_DisplayMode mode;
+
+            if (SDL_GetDisplayMode(display_in_use, i, &mode) != 0) {
+                return;
+            }
+
+            if (SDL_BITSPERPIXEL(mode.format) >= 24 && mode.w == totalXRes && mode.h == totalYRes) {
+                if (mode.refresh_rate == 57 || mode.refresh_rate == 58) {       // nvidia is fairly flexible in what refresh rate windows will show, so we can match either 57 or 58,
+                    int result = SDL_SetWindowDisplayMode(s_window, &mode);     // both are totally non standard frequencies and shouldn't be set incorrectly
+                    if (result == 0) {
+                        printf("Custom fullscreen mode set: %ix%i@57.524 Hz\n", mode.w, mode.h);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/*
+ * CreateGLScreen():
+ *
+ * Creates an OpenGL display surface of the requested size. xOffset and yOffset
+ * are used to return a display surface offset (for OpenGL viewport commands)
+ * because the actual drawing area may need to be adjusted to preserve the
+ * Model 3 aspect ratio. The new resolution will be passed back as well -- both
+ * the adjusted viewable area resolution and the total resolution.
+ *
+ * NOTE: keepAspectRatio should always be true. It has not yet been tested with
+ * the wide screen hack.
+ */
+static Result CreateGLScreen(bool coreContext, bool quadRendering, const std::string &caption, bool focusWindow, unsigned *xOffsetPtr, unsigned *yOffsetPtr, unsigned *xResPtr, unsigned *yResPtr, unsigned *totalXResPtr, unsigned *totalYResPtr, bool keepAspectRatio, bool fullScreen)
+{
+  GLenum err;
+
+  // Call only once per program session (this is because of issues with
+  // DirectInput when the window is destroyed and a new one created). Use
+  // ResizeGLScreen() to change resolutions instead.
+  if (s_window != nullptr)
+  {
+    return ErrorLog("Internal error: CreateGLScreen() called more than once");
+  }
+
+  // Initialize video subsystem
+  if (SDL_Init(SDL_INIT_VIDEO) != 0)
+    return ErrorLog("Unable to initialize SDL video subsystem: %s\n", SDL_GetError());
+
+  // Important GL attributes
+  SDL_GL_SetAttribute(SDL_GL_RED_SIZE,8);
+  SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE,8);
+  SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE,8);
+#ifdef __SWITCH__
+  // Same attributes as the game selection window whose context is reused
+  // (Gui.cpp): a different EGL config makes eglMakeCurrent fail with
+  // EGL_BAD_MATCH once SDL rebuilds the surface. New3D renders into its own
+  // frame buffers, so the extra depth/stencil in the window costs nothing.
+  if (false)
+#else
+  if(s_runtime_config["New3DEngine"].ValueAsDefault<bool>(true))
+#endif
+  {
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,0);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE,0);
+  }
+  else
+  {
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE,8);
+  }
+  SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1);
+
+  if (coreContext) {
+      SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+
+      if (quadRendering) {
+          SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+          SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+      }
+      else {
+          SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+          SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+      }
+  }
+#ifdef __SWITCH__
+  else {
+      // SDL's Switch driver defaults to an OpenGL ES 2 context; the legacy
+      // renderer needs desktop OpenGL with the fixed-function pipeline.
+      SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+      SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+      SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+  }
+#endif
+
+  SDL_GLContext context = nullptr;
+
+#ifdef __SWITCH__
+  // Reuse the game selection window and its OpenGL 4.1 core context (Gui.h).
+  // The legacy renderer needs a compatibility context, so it gets a new one.
+  if (coreContext)
+  {
+    void *guiContext = nullptr;
+    s_window = TakeGuiWindow(&guiContext);
+    context = static_cast<SDL_GLContext>(guiContext);
+  }
+  else
+  {
+    void *guiContext = nullptr;
+    if (SDL_Window *guiWindow = TakeGuiWindow(&guiContext))
+    {
+      SDL_GL_DeleteContext(static_cast<SDL_GLContext>(guiContext));
+      SDL_DestroyWindow(guiWindow);
+    }
+  }
+#endif
+
+  if (nullptr == s_window)
+  {
+  // Set video mode
+  s_window = SDL_CreateWindow(caption.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, *xResPtr, *yResPtr, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | (fullScreen ? SDL_WINDOW_FULLSCREEN : 0));
+  if (nullptr == s_window)
+  {
+    ErrorLog("Unable to create an OpenGL display: %s\n", SDL_GetError());
+    return Result::FAIL;
+  }
+
+  if (focusWindow)
+  {
+    SDL_RaiseWindow(s_window);
+  }
+
+  // Create OpenGL context
+  context = SDL_GL_CreateContext(s_window);
+  if (nullptr == context)
+  {
+    ErrorLog("Unable to create OpenGL context: %s\n", SDL_GetError());
+    return Result::FAIL;
+  }
+  }
+
+  // Set vsync
+#ifdef __SWITCH__
+  SDL_GL_SetSwapInterval(SwapInterval());
+#else
+  SDL_GL_SetSwapInterval(s_runtime_config["VSync"].ValueAsDefault<bool>(false) ? 1 : 0);
+#endif
+
+  // Set the context as the current window context
+  SDL_GL_MakeCurrent(s_window, context);
+#ifdef __SWITCH__
+  s_glContext = context;
+  SwitchRebindGL("creating the window");
+#endif
+
+  // Initialize GLEW, allowing us to use features beyond OpenGL 1.2
+  err = glewInit();
+  if (GLEW_OK != err)
+  {
+    ErrorLog("OpenGL initialization failed: %s\n", glewGetErrorString(err));
+    return Result::FAIL;
+  }
+
+  // print some basic GPU info
+  GLint profile = 0;
+  glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
+
+  printf("GPU info: %s ", glGetString(GL_VERSION));
+
+  if (profile & GL_CONTEXT_CORE_PROFILE_BIT) {
+      printf("(core profile)");
+  }
+
+  if (profile & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) {
+      printf("(compatibility profile)");
+  }
+
+  printf("\n\n");
+
+  //glDebugMessageCallback(DebugCallback, NULL);
+  //glDebugMessageControl(GL_DONT_CARE,GL_DONT_CARE,GL_DONT_CARE, 0, 0, GL_TRUE);
+  //glEnable(GL_DEBUG_OUTPUT);
+
+  return SetGLGeometry(xOffsetPtr, yOffsetPtr, xResPtr, yResPtr, totalXResPtr, totalYResPtr, keepAspectRatio);
+}
+
+static void DestroyGLScreen()
+{
+  if (s_window != nullptr)
+  {
+#ifdef __SWITCH2__
+    ControlsScreen::Close();            // it uses that context
+#endif
+    SDL_GL_DeleteContext(SDL_GL_GetCurrentContext());
+    SDL_DestroyWindow(s_window);
+  }
+}
+
+static Result ResizeGLScreen(unsigned *xOffsetPtr, unsigned *yOffsetPtr, unsigned *xResPtr, unsigned *yResPtr, unsigned *totalXResPtr, unsigned *totalYResPtr, bool keepAspectRatio, bool fullScreen)
+{
+  // Set full screen mode
+  if (SDL_SetWindowFullscreen(s_window, fullScreen ? SDL_WINDOW_FULLSCREEN : 0) < 0)
+  {
+    ErrorLog("Unable to enter %s mode: %s\n", fullScreen ? "fullscreen" : "windowed", SDL_GetError());
+    return Result::FAIL;
+  }
+#ifdef __SWITCH__
+  SwitchRebindGL("changing to full screen");
+#endif
+
+  return SetGLGeometry(xOffsetPtr, yOffsetPtr, xResPtr, yResPtr, totalXResPtr, totalYResPtr, keepAspectRatio);
+}
+
+/*
+ * PrintGLInfo():
+ *
+ * Queries and prints OpenGL information. A full list of extensions can
+ * optionally be printed.
+ */
+static void PrintGLInfo(bool createScreen, bool infoLog, bool printExtensions)
+{
+  unsigned xOffset, yOffset, xRes=496, yRes=384, totalXRes, totalYRes;
+  if (createScreen)
+  {
+    if (Result::OKAY != CreateGLScreen(false, false, "Supermodel - Querying OpenGL Information...", false, &xOffset, &yOffset, &xRes, &yRes, &totalXRes, &totalYRes, false, false))
+    {
+      ErrorLog("Unable to query OpenGL.\n");
+      return;
+    }
+  }
+
+  GLint value;
+  if (infoLog)  InfoLog("OpenGL information:");
+  else             puts("OpenGL information:\n");
+  const GLubyte *str = glGetString(GL_VENDOR);
+  if (infoLog)  InfoLog("  Vendor                   : %s", str);
+  else           printf("  Vendor                   : %s\n", str);
+  str = glGetString(GL_RENDERER);
+  if (infoLog)  InfoLog("  Renderer                 : %s", str);
+  else           printf("  Renderer                 : %s\n", str);
+  str = glGetString(GL_VERSION);
+  if (infoLog)  InfoLog("  Version                  : %s", str);
+  else           printf("  Version                  : %s\n", str);
+  str = glGetString(GL_SHADING_LANGUAGE_VERSION);
+  if (infoLog)  InfoLog("  Shading Language Version : %s", str);
+  else           printf("  Shading Language Version : %s\n", str);
+  glGetIntegerv(GL_MAX_ELEMENTS_VERTICES, &value);
+  if (infoLog)  InfoLog("  Maximum Vertex Array Size: %d vertices", value);
+  else           printf("  Maximum Vertex Array Size: %d vertices\n", value);
+  glGetIntegerv(GL_MAX_TEXTURE_SIZE, &value);
+  if (infoLog)  InfoLog("  Maximum Texture Size     : %d texels", value);
+  else           printf("  Maximum Texture Size     : %d texels\n", value);
+  glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &value);
+  if (infoLog)  InfoLog("  Maximum Vertex Attributes: %d", value);
+  else           printf("  Maximum Vertex Attributes: %d\n", value);
+  glGetIntegerv(GL_MAX_VERTEX_UNIFORM_COMPONENTS, &value);
+  if (infoLog)  InfoLog("  Maximum Vertex Uniforms  : %d", value);
+  else           printf("  Maximum Vertex Uniforms  : %d\n", value);
+  glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &value);
+  if (infoLog)  InfoLog("  Maximum Texture Img Units: %d", value);
+  else           printf("  Maximum Texture Img Units: %d\n", value);
+  if (printExtensions)
+  {
+    str = glGetString(GL_EXTENSIONS);
+    char *strLocal = (char *) malloc((strlen((char *) str)+1)*sizeof(char));
+    if (NULL == strLocal)
+    {
+      if (infoLog)  InfoLog("  Supported Extensions     : %s", str);
+      else           printf("  Supported Extensions     : %s\n", str);
+    }
+    else
+    {
+      strcpy(strLocal, (char *) str);
+      if (infoLog)  InfoLog("  Supported Extensions     : %s", (strLocal = strtok(strLocal, " \t\n")));
+      else           printf("  Supported Extensions     : %s\n", (strLocal = strtok(strLocal, " \t\n")));
+      char* strLocalTmp = strLocal;
+      while ((strLocalTmp = strtok(NULL, " \t\n")) != NULL)
+      {
+        if (infoLog)  InfoLog("                             %s", strLocalTmp);
+        else           printf("                             %s\n", strLocalTmp);
+      }
+    }
+    free(strLocal);
+  }
+  if (infoLog)  InfoLog("");
+  else      printf("\n");
+}
+
+#ifdef DEBUG
+static void PrintBAT(unsigned regu, unsigned regl)
+{
+  uint32_t batu = ppc_read_spr(regu);
+  uint32_t batl = ppc_read_spr(regl);
+  uint32_t bepi = batu >> (31 - 14);
+  uint32_t bl = (batu >> (31 - 29)) & 0x7ff;
+  bool vs = batu & 2;
+  bool vp = batu & 1;
+  uint32_t brpn = batl >> (31 - 14);
+  uint32_t wimg = (batl >> (31 - 28)) & 0xf;
+  uint32_t pp = batl & 3;
+  uint32_t size = (bl + 1) * 128 * 1024;
+  uint32_t ea_base = bepi << (31 - 14);
+  uint32_t ea_limit = ea_base + size - 1;
+  uint32_t pa_base = brpn << (31 - 14);
+  uint32_t pa_limit = pa_base + size - 1;
+  printf("%08X-%08X -> %08X-%08X ", ea_base, ea_limit, pa_base, pa_limit);
+  printf("%c%c%c%c ", (wimg&8)?'W':'-', (wimg&4)?'I':'-', (wimg&2)?'M':'-', (wimg&1)?'G':'-');
+  printf("PP=");
+  if (pp == 0)
+    printf("NA");
+  else if (pp == 2)
+    printf("RW");
+  else
+    printf("RO");
+  printf(" Vs=%d Vp=%d", vs, vp);
+}
+#endif
+
+#ifdef DEBUG
+static void DumpPPCRegisters(IBus *bus)
+{
+  for (int i = 0; i < 32; i += 4)
+  {
+    printf("R%d=%08X\tR%d=%08X\tR%d=%08X\tR%d=%08X\n",
+           i + 0, ppc_get_gpr(i + 0),
+           i + 1, ppc_get_gpr(i + 1),
+           i + 2, ppc_get_gpr(i + 2),
+           i + 3, ppc_get_gpr(i + 3));
+  }
+  printf("PC =%08X\n", ppc_get_pc());
+  printf("LR =%08X\n", ppc_get_lr());
+  printf("DBAT0U=%08X\tIBAT0U=%08X\n", ppc_read_spr(SPR603E_DBAT0U), ppc_read_spr(SPR603E_IBAT0U));
+  printf("DBAT0L=%08X\tIBAT0L=%08X\n", ppc_read_spr(SPR603E_DBAT0L), ppc_read_spr(SPR603E_IBAT0L));
+  printf("DBAT1U=%08X\tIBAT1U=%08X\n", ppc_read_spr(SPR603E_DBAT1U), ppc_read_spr(SPR603E_IBAT1U));
+  printf("DBAT1L=%08X\tIBAT1L=%08X\n", ppc_read_spr(SPR603E_DBAT1L), ppc_read_spr(SPR603E_IBAT1L));
+  printf("DBAT2U=%08X\tIBAT2U=%08X\n", ppc_read_spr(SPR603E_DBAT2U), ppc_read_spr(SPR603E_IBAT2U));
+  printf("DBAT2L=%08X\tIBAT2L=%08X\n", ppc_read_spr(SPR603E_DBAT2L), ppc_read_spr(SPR603E_IBAT2L));
+  printf("DBAT3U=%08X\tIBAT3U=%08X\n", ppc_read_spr(SPR603E_DBAT3U), ppc_read_spr(SPR603E_IBAT3U));
+  printf("DBAT3L=%08X\tIBAT3L=%08X\n", ppc_read_spr(SPR603E_DBAT3L), ppc_read_spr(SPR603E_IBAT3L));
+  for (int i = 0; i < 10; i++)
+    printf("SR%d =%08X VSID=%06X\n", i, ppc_read_sr(i), ppc_read_sr(i) & 0x00ffffff);
+  for (int i = 10; i < 16; i++)
+    printf("SR%d=%08X VSID=%06X\n", i, ppc_read_sr(i), ppc_read_sr(i) & 0x00ffffff);
+  printf("SDR1=%08X\n", ppc_read_spr(SPR603E_SDR1));
+  printf("\n");
+  printf("DBAT0: "); PrintBAT(SPR603E_DBAT0U, SPR603E_DBAT0L); printf("\n");
+  printf("DBAT1: "); PrintBAT(SPR603E_DBAT1U, SPR603E_DBAT1L); printf("\n");
+  printf("DBAT2: "); PrintBAT(SPR603E_DBAT2U, SPR603E_DBAT2L); printf("\n");
+  printf("DBAT3: "); PrintBAT(SPR603E_DBAT3U, SPR603E_DBAT3L); printf("\n");
+  printf("IBAT0: "); PrintBAT(SPR603E_IBAT0U, SPR603E_IBAT0L); printf("\n");
+  printf("IBAT1: "); PrintBAT(SPR603E_IBAT1U, SPR603E_IBAT1L); printf("\n");
+  printf("IBAT2: "); PrintBAT(SPR603E_IBAT2U, SPR603E_IBAT2L); printf("\n");
+  printf("IBAT3: "); PrintBAT(SPR603E_IBAT3U, SPR603E_IBAT3L); printf("\n");
+  printf("\n");
+  /*
+  printf("First PTEG:\n");
+  uint32_t ptab = ppc_read_spr(SPR603E_SDR1) & 0xffff0000;
+  for (int i = 0; i < 65536/8; i++)
+  {
+    uint64_t pte = bus->Read64(ptab + i*8);
+    uint32_t vsid = (pte >> (32 + (31 - 24))) & 0x00ffffff;
+    uint32_t rpn = pte & 0xfffff000;
+    int wimg = (pte >> 3) & 0xf;
+    bool v = pte & 0x8000000000000000ULL;
+    printf("  %d: %016llX V=%d VSID=%06X RPN=%08X WIMG=%c%c%c%c\n", i, pte, v, vsid, rpn, (wimg&8)?'W':'-', (wimg&4)?'I':'-', (wimg&2)?'M':'-', (wimg&1)?'G':'-');
+  }
+  */
+}
+#endif
+
+static void SaveFrameBuffer(const std::string& file)
+{
+    std::shared_ptr<uint8_t> pixels(new uint8_t[totalXRes * totalYRes * 4], std::default_delete<uint8_t[]>());
+    glReadPixels(0, 0, totalXRes, totalYRes, GL_RGBA, GL_UNSIGNED_BYTE, pixels.get());
+    Util::WriteSurfaceToBMP<Util::RGBA8>(file, pixels.get(), totalXRes, totalYRes, true);
+}
+
+void Screenshot()
+{
+    // Make a screenshot
+    time_t now = std::time(nullptr);
+    tm* ltm = std::localtime(&now);
+    std::string file = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Screenshots)
+        << "Screenshot_"
+        << std::setfill('0') << std::setw(4) << (1900 + ltm->tm_year)
+        << '-'
+        << std::setw(2) << (1 + ltm->tm_mon)
+        << '-'
+        << std::setw(2) << ltm->tm_mday
+        << "_("
+        << std::setw(2) << ltm->tm_hour
+        << '-'
+        << std::setw(2) << ltm->tm_min
+        << '-'
+        << std::setw(2) << ltm->tm_sec
+        << ").bmp";
+
+    std::cout << "Screenshot created: " << file << std::endl;
+    SaveFrameBuffer(file);
+}
+
+/******************************************************************************
+ Render State Analysis
+******************************************************************************/
+
+#ifdef DEBUG
+
+#include "Model3/Model3GraphicsState.h"
+#include "OSD/SDL/PolyAnalysis.h"
+#include <fstream>
+
+static std::string s_gfxStatePath;
+static const std::string k_gfxAnalysisPath = "GraphicsAnalysis/";
+
+static std::string GetFileBaseName(const std::string &file)
+{
+  std::string base = file;
+  size_t pos = file.find_last_of('/');
+  if (pos != std::string::npos)
+    base = file.substr(pos + 1);
+  pos = file.find_last_of('\\');
+  if (pos != std::string::npos)
+    base = file.substr(pos + 1);
+  return base;
+}
+
+static void TestPolygonHeaderBits(IEmulator *Emu)
+{
+  const static std::vector<uint32_t> unknownPolyBits
+  {
+    0xffffffff,
+    0x000000ab, // actual color
+    0x000000fc,
+    0x000000c0,
+    0x000000a0,
+    0xffffff60,
+    0xff0300ff  // contour, luminous, etc.
+  };
+
+  const std::vector<uint32_t> unknownCullingNodeBits
+  {
+    0xffffffff,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000
+  };
+
+  GLint readBuffer;
+  glGetIntegerv(GL_READ_BUFFER, &readBuffer);
+  glReadBuffer(GL_FRONT);
+
+  // Render separate image for each unknown bit
+  s_runtime_config.Set("Debug/ForceFlushModels", true);
+  for (int idx = 0; idx < 7; idx++)
+  {
+    for (int bit = 0; bit < 32; bit++)
+    {
+      uint32_t mask = 1 << bit;
+      s_runtime_config.Set("Debug/HighlightPolyHeaderIdx", idx);
+      s_runtime_config.Set("Debug/HighlightPolyHeaderMask", mask);
+      if ((unknownPolyBits[idx] & mask))
+      {
+        Emu->RenderFrame();
+        std::string file = Util::Format() << k_gfxAnalysisPath << GetFileBaseName(s_gfxStatePath) << "." << "poly" << "." << idx << "_" << Util::Hex(mask) << ".bmp";
+        SaveFrameBuffer(file);
+      }
+    }
+  }
+
+  for (int idx = 0; idx < 10; idx++)
+  {
+    for (int bit = 0; bit < 32; bit++)
+    {
+      uint32_t mask = 1 << bit;
+      s_runtime_config.Set("Debug/HighlightCullingNodeIdx", idx);
+      s_runtime_config.Set("Debug/HighlightCullingNodeMask", mask);
+      if ((unknownCullingNodeBits[idx] & mask))
+      {
+        Emu->RenderFrame();
+        std::string file = Util::Format() << k_gfxAnalysisPath << GetFileBaseName(s_gfxStatePath) << "." << "culling" << "." << idx << "_" << Util::Hex(mask) << ".bmp";
+        SaveFrameBuffer(file);
+      }
+    }
+  }
+
+  glReadBuffer(readBuffer);
+
+  // Generate the HTML GUI
+  std::string file = Util::Format() << k_gfxAnalysisPath << "_" << GetFileBaseName(s_gfxStatePath) << ".html";
+  std::ofstream fs(file);
+  if (!fs.good())
+    ErrorLog("Unable to open '%s' for writing.", file.c_str());
+  else
+  {
+    std::string contents = s_polyAnalysisHTMLPrologue;
+    contents += "    var g_file_base_name = '" + GetFileBaseName(s_gfxStatePath) + "';\n";
+    contents += "    var g_unknown_poly_bits = [" + std::string(Util::Format(",").Join(unknownPolyBits)) + "];\n";
+    contents += "    var g_unknown_culling_bits = [" + std::string(Util::Format(",").Join(unknownCullingNodeBits)) + "];\n";
+    contents += s_polyAnalysisHTMLEpilogue;
+    fs << contents;
+    printf("Produced: %s\n", file.c_str());
+  }
+}
+
+#endif
+
+
+/******************************************************************************
+ Save States and NVRAM
+
+ Save states and NVRAM use the same basic format. When anything changes that
+ breaks compatibility with previous versions of Supermodel, the save state
+ and NVRAM version numbers must be incremented as needed.
+
+ Header block name: "Supermodel Save State" or "Supermodel NVRAM State"
+ Data: Save state file version (4-byte integer), ROM set ID (up to 9 bytes,
+ including terminating \0).
+
+ Different subsystems output their own blocks.
+******************************************************************************/
+
+static const int STATE_FILE_VERSION = 6;  // save state file version
+static const int NVRAM_FILE_VERSION = 0;  // NVRAM file version
+static unsigned s_saveSlot = 0;           // save state slot #
+
+static std::string SaveStatePath(IEmulator *Model3)
+{
+  return Util::Format() << FileSystemPath::GetPath(FileSystemPath::Saves) << Model3->GetGame().name << ".st" << s_saveSlot;
+}
+
+static bool HasSaveState(IEmulator *Model3)
+{
+  FILE *f = fopen(SaveStatePath(Model3).c_str(), "rb");
+  if (!f)
+    return false;
+  fclose(f);
+  return true;
+}
+
+static bool SaveState(IEmulator *Model3)
+{
+  CBlockFile  SaveState;
+
+  std::string file_path = SaveStatePath(Model3);
+  if (Result::OKAY != SaveState.Create(file_path, "Supermodel Save State", "Supermodel Version " SUPERMODEL_VERSION))
+  {
+    ErrorLog("Unable to save state to '%s'.", file_path.c_str());
+    return false;
+  }
+
+  // Write file format version and ROM set ID to header block
+  int32_t fileVersion = STATE_FILE_VERSION;
+  SaveState.Write(&fileVersion, sizeof(fileVersion));
+  SaveState.Write(Model3->GetGame().name);
+
+  // Save state
+  Model3->SaveState(&SaveState);
+  SaveState.Close();
+  printf("Saved state to '%s'.\n", file_path.c_str());
+  InfoLog("Saved state to '%s'.", file_path.c_str());
+  return true;
+}
+
+static bool LoadState(IEmulator *Model3, std::string file_path = std::string())
+{
+  CBlockFile  SaveState;
+
+  // Generate file path
+  if (file_path.empty())
+    file_path = SaveStatePath(Model3);
+
+  // Open and check to make sure format is correct
+  if (Result::OKAY != SaveState.Load(file_path))
+  {
+    ErrorLog("Unable to load state from '%s'.", file_path.c_str());
+    return false;
+  }
+
+  if (Result::OKAY != SaveState.FindBlock("Supermodel Save State"))
+  {
+    ErrorLog("'%s' does not appear to be a valid save state file.", file_path.c_str());
+    return false;
+  }
+
+  int32_t fileVersion;
+  SaveState.Read(&fileVersion, sizeof(fileVersion));
+  if (fileVersion != STATE_FILE_VERSION)
+  {
+    ErrorLog("'%s' is incompatible with this version of Supermodel.", file_path.c_str());
+    return false;
+  }
+
+  // Load
+  Model3->LoadState(&SaveState);
+  SaveState.Close();
+  printf("Loaded state from '%s'.\n", file_path.c_str());
+  InfoLog("Loaded state from '%s'.", file_path.c_str());
+  return true;
+}
+
+static void SaveNVRAM(IEmulator *Model3)
+{
+  CBlockFile  NVRAM;
+
+  std::string file_path = Util::Format() << FileSystemPath::GetPath(FileSystemPath::NVRAM) << Model3->GetGame().name << ".nv";
+  if (Result::OKAY != NVRAM.Create(file_path, "Supermodel NVRAM State", "Supermodel Version " SUPERMODEL_VERSION))
+  {
+    ErrorLog("Unable to save NVRAM to '%s'. Make sure directory exists!", file_path.c_str());
+    return;
+  }
+
+  // Write file format version and ROM set ID to header block
+  int32_t fileVersion = NVRAM_FILE_VERSION;
+  NVRAM.Write(&fileVersion, sizeof(fileVersion));
+  NVRAM.Write(Model3->GetGame().name);
+
+  // Save NVRAM
+  Model3->SaveNVRAM(&NVRAM);
+  NVRAM.Close();
+  InfoLog("Saved NVRAM to '%s'.", file_path.c_str());
+}
+
+#ifndef __SWITCH2__
+// The Lost World hangs on a black screen after its boot text when the gun
+// calibration in its EEPROM is missing or out of range. Like the libretro
+// core, put the full-range calibration (centre 80, endpoints F4/0B, both
+// players) into an existing NVRAM file before it is loaded. Only those six
+// EEPROM words (and the EEPROM checksum) change; nothing is created when
+// there is no file, and the original is kept once as <game>.nv.bak.
+static void FixGunCalibration(const Game &game)
+{
+  LibretroNvramSettings::Selection selection;
+  selection.normalizeAnalogInputs = true;
+  if (LibretroNvramSettings::Detail::GetFamily(&game) != LibretroNvramSettings::Detail::Family::LostWorld)
+    return;
+
+  const std::string path = Util::Format() << FileSystemPath::GetPath(FileSystemPath::NVRAM) << game.name << ".nv";
+  std::vector<uint8_t> file;
+  {
+    FILE *fp = fopen(path.c_str(), "rb");
+    if (!fp)
+      return;
+    uint8_t buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0)
+      file.insert(file.end(), buf, buf + n);
+    fclose(fp);
+  }
+
+  // Block file: per block, length, name length and comment length (32-bit
+  // little endian), then the name, the comment and the data.
+  auto findBlock = [&file](const char *name, size_t minSize) -> uint8_t * {
+    size_t pos = 0;
+    while (pos + 12 <= file.size())
+    {
+      uint32_t blockLen, nameLen, commentLen;
+      memcpy(&blockLen, &file[pos], 4);
+      memcpy(&nameLen, &file[pos + 4], 4);
+      memcpy(&commentLen, &file[pos + 8], 4);
+      if (blockLen < 12 || pos + blockLen > file.size() || 12 + (size_t)nameLen + commentLen > blockLen)
+        return nullptr;
+      std::string blockName((const char *)&file[pos + 12], nameLen);
+      blockName = blockName.c_str();    // the stored name may end with a NUL
+      const size_t data = pos + 12 + nameLen + commentLen;
+      if (blockName == name)
+        return data + minSize <= pos + blockLen ? &file[data] : nullptr;
+      pos += blockLen;
+    }
+    return nullptr;
+  };
+
+  uint8_t *eeprom = findBlock("93C46", 64 * sizeof(uint16_t));
+  uint8_t *backup = findBlock("Backup RAM", 0x20000);
+  if (!eeprom || !backup)
+    return;
+
+  uint16_t words[64];
+  memcpy(words, eeprom, sizeof(words));
+  const auto result = LibretroNvramSettings::Apply(game, words, backup, 0x20000, selection);
+  if (result != LibretroNvramSettings::ApplyResult::Changed)
+  {
+    if (result == LibretroNvramSettings::ApplyResult::InvalidLayout)
+      InfoLog("Gun calibration: '%s' has an unexpected layout, left as it is.", path.c_str());
+    else
+      InfoLog("Gun calibration: already set in '%s'.", path.c_str());
+    return;
+  }
+  memcpy(eeprom, words, sizeof(words));
+
+  const std::string backupPath = path + ".bak";
+  if (FILE *old = fopen(backupPath.c_str(), "rb"))
+    fclose(old);
+  else
+    rename(path.c_str(), backupPath.c_str());
+
+  FILE *fp = fopen(path.c_str(), "wb");
+  if (!fp || fwrite(file.data(), 1, file.size(), fp) != file.size())
+  {
+    if (fp)
+      fclose(fp);
+    ErrorLog("Gun calibration: unable to write '%s'.", path.c_str());
+    return;
+  }
+  fclose(fp);
+  InfoLog("Gun calibration set in '%s' (original kept as '%s').", path.c_str(), backupPath.c_str());
+}
+#endif
+
+#ifdef __SWITCH2__
+// Sets linked games to a single cabinet and calibrates guns and sticks, in the
+// NVRAM file, before it is loaded (see CabinetSetup.h). Creates the file for a
+// game that has none. The file from before is kept once as <game>.nv.bak.
+static void SetUpCabinet(IEmulator *Model3, const Game &game)
+{
+  if (!CabinetSetup::Needed(game))
+    return;
+  // With GameShare this is the first of two cabinets
+  const CabinetSetup::Link link = GameShare::Active() ? CabinetSetup::Link::First : CabinetSetup::Link::Alone;
+  const std::string path = Util::Format() << FileSystemPath::GetPath(FileSystemPath::NVRAM) << game.name << ".nv";
+  auto read = [&path]() {
+    std::ifstream in(path, std::ios::binary);
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+
+  std::vector<uint8_t> file = read();
+  const std::vector<uint8_t> before = file;
+  if (file.empty())
+  {
+    SaveNVRAM(Model3);
+    file = read();
+  }
+  const CabinetSetup::Result result = CabinetSetup::Apply(game, file, link);
+  if (result == CabinetSetup::Result::AlreadySet)
+    InfoLog("Cabinet setup: already right in '%s'.", path.c_str());
+  else if (result == CabinetSetup::Result::BadFile)
+    ErrorLog("Cabinet setup: '%s' was not understood and is left as it is. Deleting it makes a new one.", path.c_str());
+  if (result != CabinetSetup::Result::Changed && result != CabinetSetup::Result::Seeded)
+    return;
+
+  auto write = [](const std::string &name, const std::vector<uint8_t> &data) {
+    std::ofstream out(name, std::ios::binary | std::ios::trunc);
+    out.write((const char *)data.data(), std::streamsize(data.size()));
+    out.close();
+    return !out.fail();
+  };
+  const std::string backupPath = path + ".bak";
+  if (!before.empty() && !std::ifstream(backupPath) && !write(backupPath, before))
+  {
+    ErrorLog("Cabinet setup: unable to write '%s', nothing was changed.", backupPath.c_str());
+    return;
+  }
+  if (!write(path, file))
+  {
+    ErrorLog("Cabinet setup: unable to write '%s'.", path.c_str());
+    if (!before.empty())
+      write(path, before);
+    return;
+  }
+  InfoLog("Cabinet setup: %s '%s'.", result == CabinetSetup::Result::Seeded ? "new settings written to" : "settings changed in", path.c_str());
+}
+#endif
+
+// Returns true if a saved NVRAM file was loaded.
+static bool LoadNVRAM(IEmulator *Model3)
+{
+  CBlockFile  NVRAM;
+
+  // Generate file path
+  std::string file_path = Util::Format() << FileSystemPath::GetPath(FileSystemPath::NVRAM) << Model3->GetGame().name << ".nv";
+
+  // Open and check to make sure format is correct
+  if (Result::OKAY != NVRAM.Load(file_path))
+  {
+    //ErrorLog("Unable to restore NVRAM from '%s'.", filePath);
+    return false;
+  }
+
+  if (Result::OKAY != NVRAM.FindBlock("Supermodel NVRAM State"))
+  {
+    ErrorLog("'%s' does not appear to be a valid NVRAM file.", file_path.c_str());
+    return false;
+  }
+
+  int32_t fileVersion;
+  NVRAM.Read(&fileVersion, sizeof(fileVersion));
+  if (fileVersion != NVRAM_FILE_VERSION)
+  {
+    ErrorLog("'%s' is incompatible with this version of Supermodel.", file_path.c_str());
+    return false;
+  }
+
+  // Load
+  Model3->LoadNVRAM(&NVRAM);
+  NVRAM.Close();
+  InfoLog("Loaded NVRAM from '%s'.", file_path.c_str());
+  return true;
+}
+
+
+/*
+static void PrintGLError(GLenum error)
+{
+  switch (error)
+  {
+  case GL_INVALID_ENUM:       printf("invalid enum\n"); break;
+  case GL_INVALID_VALUE:      printf("invalid value\n"); break;
+  case GL_INVALID_OPERATION:  printf("invalid operation\n"); break;
+  case GL_STACK_OVERFLOW:     printf("stack overflow\n"); break;
+  case GL_STACK_UNDERFLOW:    printf("stack underflow\n"); break;
+  case GL_OUT_OF_MEMORY:      printf("out of memory\n"); break;
+  case GL_TABLE_TOO_LARGE:    printf("table too large\n"); break;
+  case GL_NO_ERROR:           break;
+  default:                    printf("unknown error\n"); break;
+  }
+}
+*/
+
+/******************************************************************************
+ Video Callbacks
+******************************************************************************/
+
+static CInputs *videoInputs = NULL;
+static uint32_t currentInputs = 0;
+#ifdef __SWITCH2__
+static CInputs *aimInputs = NULL;       // set in gun games: where the aim circle reads from
+#endif
+
+bool BeginFrameVideo()
+{
+  return true;
+}
+
+#ifdef __SWITCH__
+// Frame counter drawn in the top-left corner (ShowFPSOnScreen), and what the
+// screen does next to it (ShowRefreshRate, Switch 2). Digits are seven-segment
+// rectangles cleared with the scissor test: no font, texture or shader, and the
+// renderer's GL state is restored afterwards.
+static void DrawFpsOverlay(bool showFps, bool showScreen)
+{
+  static uint64_t s_lastTicks = 0;
+  static unsigned s_frames = 0;
+  static double s_fps = 0.0;
+
+  const uint64_t now = SDL_GetPerformanceCounter();
+  const uint64_t freq = SDL_GetPerformanceFrequency();
+  if (s_lastTicks == 0)
+    s_lastTicks = now;
+  s_frames++;
+  if (now - s_lastTicks >= freq / 2)   // update twice a second
+  {
+    s_fps = double(s_frames) * double(freq) / double(now - s_lastTicks);
+    s_frames = 0;
+    s_lastTicks = now;
+  }
+
+  char text[40] = "";
+  if (showFps)
+    snprintf(text, sizeof(text), "%.1f", s_fps);
+#ifdef __SWITCH2__
+  if (showScreen)
+  {
+    // Asked for once a second: it goes to a system service
+    static char s_screen[24] = "";
+    static uint64_t s_nextScreen = 0;
+    if (now >= s_nextScreen)
+    {
+      s_nextScreen = now + freq;
+      unsigned hz = 0;
+      bool vrr = false;
+      if (SwitchDisplay::Now(hz, vrr))
+        snprintf(s_screen, sizeof(s_screen), "%uHz%s", hz, vrr ? " VRR" : "");
+      else
+        s_screen[0] = 0;
+    }
+    const size_t length = strlen(text);
+    snprintf(text + length, sizeof(text) - length, "%s%s", length && s_screen[0] ? "  " : "", s_screen);
+  }
+#endif
+  if (!text[0])
+    return;
+
+  // Segment layout of a digit (u = unit): a top, b top-right, c bottom-right,
+  // d bottom, e bottom-left, f top-left, g middle.
+  static const uint8_t s_segments[10] = {
+    0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F   // bit 0 = a ... bit 6 = g
+  };
+  // The few letters there are, four by seven, a row in each half byte
+  static const struct { char letter; uint32_t rows; } s_letters[] = {
+    { 'H', 0x999F999 }, { 'z', 0x00F248F }, { 'V', 0x9999966 }, { 'R', 0xE99EA99 }
+  };
+  const int u = std::max(2, int(totalYRes) / 180);
+  const int margin = 2 * u;
+
+  // Width of the text, for the background box
+  int width = 0;
+  for (const char *p = text; *p; p++)
+    width += (*p == '.') ? 2 * u : (*p == ' ') ? 3 * u : 5 * u;
+
+  // Save the state this changes
+  GLint drawFbo = 0, scissorBox[4];
+  GLfloat clearColor[4];
+  GLboolean colorMask[4];
+  const GLboolean scissorOn = glIsEnabled(GL_SCISSOR_TEST);
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
+  glGetIntegerv(GL_SCISSOR_BOX, scissorBox);
+  glGetFloatv(GL_COLOR_CLEAR_VALUE, clearColor);
+  glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
+
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+  glEnable(GL_SCISSOR_TEST);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+  // Rectangle in top-left-origin window coordinates
+  auto rect = [&](int x, int y, int w, int h) {
+    glScissor(x, int(totalYRes) - y - h, w, h);
+    glClear(GL_COLOR_BUFFER_BIT);
+  };
+
+  const int x0 = margin, y0 = margin;
+  glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+  rect(x0 - u, y0 - u, width + u, 7 * u + 2 * u);
+
+  glClearColor(1.0f, 0.85f, 0.0f, 1.0f);
+  int x = x0;
+  for (const char *p = text; *p; p++)
+  {
+    if (*p == '.')
+    {
+      rect(x, y0 + 6 * u, u, u);
+      x += 2 * u;
+      continue;
+    }
+    if (*p == ' ')
+    {
+      x += 3 * u;
+      continue;
+    }
+    if (*p < '0' || *p > '9')
+    {
+      for (const auto &l : s_letters)
+      {
+        if (l.letter != *p)
+          continue;
+        for (int row = 0; row < 7; row++)
+        {
+          for (int column = 0; column < 4; column++)
+          {
+            if ((l.rows >> (4 * (6 - row) + 3 - column)) & 1)
+              rect(x + column * u, y0 + row * u, u, u);
+          }
+        }
+      }
+      x += 5 * u;
+      continue;
+    }
+    const uint8_t s = s_segments[*p - '0'];
+    if (s & 0x01) rect(x,         y0,         4 * u, u);       // a
+    if (s & 0x02) rect(x + 3 * u, y0,         u,     4 * u);   // b
+    if (s & 0x04) rect(x + 3 * u, y0 + 3 * u, u,     4 * u);   // c
+    if (s & 0x08) rect(x,         y0 + 6 * u, 4 * u, u);       // d
+    if (s & 0x10) rect(x,         y0 + 3 * u, u,     4 * u);   // e
+    if (s & 0x20) rect(x,         y0,         u,     4 * u);   // f
+    if (s & 0x40) rect(x,         y0 + 3 * u, 4 * u, u);       // g
+    x += 5 * u;
+  }
+
+  // Restore
+  glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+  glClearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
+  glScissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
+  if (!scissorOn)
+    glDisable(GL_SCISSOR_TEST);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFbo);
+}
+#endif
+
+#ifdef __SWITCH2__
+// Laying our aim on the circle the game draws: which of the two points, -1: no
+static int matchPoint = -1;
+#endif
+
+#ifdef __SWITCH2__
+// The part of the window the game is drawn on: see the scissor box in
+// SetGLGeometry()
+static SidePicture::Layout SideLayout()
+{
+  const int edge = int((yRes / 384.0f) * 2.0f + 0.5f);
+  SidePicture::Layout layout;
+  layout.width = int(totalXRes);
+  layout.height = int(totalYRes);
+  layout.x = int(xOffset) + edge;
+  layout.y = int(yOffset) + edge;
+  layout.w = int(xRes) - edge * 2;
+  layout.h = int(yRes) - edge * 2;
+  return layout;
+}
+#endif
+
+void EndFrameVideo()
+{
+  SWITCH_GL_CHECK("end of frame");
+#ifdef __SWITCH2__
+  SideArt::Draw(s_runtime_config, SideLayout());
+  SWITCH_GL_CHECK("artwork beside the game");
+#endif
+
+  // Show crosshairs for light gun games
+#ifdef __SWITCH2__
+  if (videoInputs && !InGameMenu::IsOpen())       // the pause menu has its own pointer
+#else
+  if (videoInputs)
+#endif
+    s_crosshair->Update(currentInputs, videoInputs, xOffset, yOffset, xRes, yRes);
+#ifdef __SWITCH2__
+  if (aimInputs && !InGameMenu::IsOpen() && (matchPoint >= 0 || GamePresets::Circle()))
+  {
+    const unsigned players = 1u | (SwitchPads::Get(1).connected ? 2u : 0u);
+    s_crosshair->UpdateAimCircles(players, currentInputs, aimInputs, xOffset, yOffset, xRes, yRes, 1.0f);
+  }
+#endif
+  SWITCH_GL_CHECK("crosshair");
+
+#ifdef __SWITCH__
+#ifdef __SWITCH2__
+  const bool showScreen = s_runtime_config["ShowRefreshRate"].ValueAsDefault<bool>(false);
+#else
+  const bool showScreen = false;
+#endif
+  const bool showFps = s_runtime_config["ShowFPSOnScreen"].ValueAsDefault<bool>(false);
+  if (showFps || showScreen)
+  {
+    DrawFpsOverlay(showFps, showScreen);
+    SWITCH_GL_CHECK("FPS counter");
+  }
+  InGameMenu::Draw(int(totalXRes), int(totalYRes));    // pause menu (- and +) and its messages
+  SWITCH_GL_CHECK("in-game menu");
+#endif
+
+  // Swap the buffers
+#ifdef __SWITCH__
+  const uint64_t swapStart = SwitchProfile::NowNs();
+#ifdef __SWITCH2__
+  RUNSTATE_DOING(Drawing, "showing the picture");
+#endif
+  SDL_GL_SwapWindow(s_window);
+  SwitchProfile::swapNs += SwitchProfile::NowNs() - swapStart;
+#else
+  SDL_GL_SwapWindow(s_window);
+#endif
+  SWITCH_GL_CHECK("swap");
+}
+
+
+/******************************************************************************
+ Frame Timing
+******************************************************************************/
+
+static uint64_t s_perfCounterFrequency = 0;
+
+static uint64_t GetDesiredRefreshRateMilliHz()
+{
+  // The refresh rate is expressed as mHz (millihertz -- Hz * 1000) in order to
+  // be expressable as an integer. E.g.: 57.524 Hz -> 57524 mHz.
+  float refreshRateHz = std::abs(s_runtime_config["RefreshRate"].ValueAs<float>());
+  uint64_t refreshRateMilliHz = uint64_t(1000.0 * refreshRateHz);
+  return refreshRateMilliHz;
+}
+
+static void SuperSleepUntil(const uint64_t target)
+{
+  uint64_t time = SDL_GetPerformanceCounter();
+
+  // If we're ahead of the target, we're done
+  if (time >= target)
+  {
+    return;
+  }
+
+  // Because OS sleep is not accurate,
+  // we actually sleep until a maximum of 2 milliseconds are left.
+  while (int64_t(target - time) * 1000 > 2 * int64_t(s_perfCounterFrequency))
+  {
+    SDL_Delay(1);
+    time = SDL_GetPerformanceCounter();
+  }
+
+  // Spin until requested time
+  int64_t remain;
+  do
+  {
+    // according to all available processor documentation for x86 and arm,
+    // spinning should pause the processor for a short while for better
+    // power efficiency and (surprisingly) overall faster system performance
+    #ifdef SDL_CPUPauseInstruction
+    SDL_CPUPauseInstruction();
+    #endif
+    remain = target - SDL_GetPerformanceCounter();
+  } while (remain > 0);
+}
+
+
+/******************************************************************************
+ Main Program Loop
+******************************************************************************/
+
+#ifdef __SWITCH__
+static bool s_exitToGameList = false;   // set by Exit in the pause menu (- and +)
+static bool s_pausedBeforeMenu = false; // paused state to go back to when the menu closes
+#endif
+
+#ifdef __SWITCH2__
+// Keeps what was changed in the pause menu for the next time
+static void SaveMenuSettings(const std::vector<std::pair<std::string, std::string>> &settings)
+{
+  if (settings.empty())
+    return;
+  std::ifstream in(s_configFilePath, std::ios::binary);
+  if (!in)
+    return;
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  in.close();
+  if (text.empty())
+    return;
+  for (const auto &value : settings)
+    InfoLog("Pause menu: %s = %s", value.first.c_str(), value.second.c_str());
+  const std::string updated = IniUpdate::Apply(text, settings);
+  if (updated == text)
+    return;
+  std::ofstream out(s_configFilePath, std::ios::binary | std::ios::trunc);
+  out << updated;
+}
+
+// 0.1.0 left player 2's guns without controls, and existing settings files are
+// never replaced. Fill those in once, leaving anything the player chose.
+static void UpdateOldSettings(const Util::Config::Node &ini, Util::Config::Node *config)
+{
+  if (ini.TryGet("Model3NX2Config"))
+    return;
+  static const struct { const char *key, *was, *now; } changes[] = {
+    { "InputTrigger2",            "JOY2_BUTTON1", "JOY2_RZAXIS_POS,JOY2_BUTTON1" },
+    { "InputOffscreen2",          "JOY2_BUTTON2", "JOY2_ZAXIS_POS,JOY2_BUTTON2" },
+    { "InputAnalogGunX2",         "NONE",         "JOY2_XAXIS" },
+    { "InputAnalogGunY2",         "NONE",         "JOY2_YAXIS" },
+    { "InputAnalogTriggerLeft2",  "NONE",         "JOY2_RZAXIS_POS,JOY2_BUTTON1" },
+    { "InputAnalogTriggerRight2", "NONE",         "JOY2_ZAXIS_POS,JOY2_BUTTON2" },
+  };
+  for (const auto &c : changes)
+  {
+    if ((*config)[c.key].ValueAsDefault<std::string>(c.was) == c.was)
+      config->Set(c.key, std::string(c.now));
+  }
+}
+#endif
+
+#ifdef SUPERMODEL_DEBUGGER
+int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *Inputs, COutputs *Outputs, std::shared_ptr<Debugger::CDebugger> Debugger)
+{
+  std::shared_ptr<CLogger> oldLogger;
+#else
+int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *Inputs, COutputs *Outputs)
+{
+#endif // SUPERMODEL_DEBUGGER
+  std::string initialState = s_runtime_config["InitStateFile"].ValueAs<std::string>();
+  uint64_t    prevFPSTicks;
+  unsigned    fpsFramesElapsed;
+  bool        gameHasLightguns = false;
+  bool        quit = false;
+  bool        paused = false;
+  bool        dumpTimings = false;
+#ifdef __SWITCH2__
+  bool        playing = false;
+  // The first frames are written down as they go: if one of them is the last,
+  // the logs say how far it got
+  constexpr int kWatchedFrames = 3;
+  int watchedFrames = 0;
+  auto firstFrames = [&](const char *what) {
+    if (watchedFrames < kWatchedFrames)
+      RunState::Step(RunState::Stage::Starting, "frame " + std::to_string(watchedFrames + 1) + ": " + what);
+  };
+#endif
+
+#ifdef __SWITCH2__
+  RunState::Step(RunState::Stage::Starting, "loading the game into the emulator");
+#endif
+  // Initialize and load ROMs
+  if (Result::OKAY != Model3->Init())
+    return 1;
+#ifdef __SWITCH2__
+  GameShare::Load(game, s_runtime_config, *rom_set, s_musicXMLFilePath.c_str());    // the second cabinet, at the same time
+#endif
+  if (Model3->LoadGame(game, *rom_set) != Result::OKAY)
+    return 1;
+#ifdef __SWITCH2__
+  if (GameShare::Active() && !GameShare::Loaded())
+  {
+    // The network board of this cabinet waits for nobody then
+    ErrorLog("The second cabinet did not start: playing alone.");
+    GameShare::Stop();
+    GameShare::SmallPicture(s_runtime_config, false);
+    ReadPictureSettings();
+  }
+#endif
+  *rom_set = ROMSet();  // free up this memory we won't need anymore
+
+  // Customized music for games with MPEG boards
+  MpegDec::LoadCustomTracks(s_musicXMLFilePath, game);
+
+  // Load NVRAM (NVRAM/<game>.nv, provided by the user or saved on exit)
+#ifdef __SWITCH2__
+  if (s_runtime_config["CabinetSetup"].ValueAsDefault<bool>(true) || GameShare::Active())
+    SetUpCabinet(Model3, game);
+  if (GameShare::Active())
+  {
+    const std::string folder = FileSystemPath::GetPath(FileSystemPath::NVRAM);
+    GameShare::GiveCabinet(game, folder + game.name + ".nv", folder + "GameShare/" + game.name + ".nv");
+  }
+#else
+  FixGunCalibration(game);
+#endif
+  LoadNVRAM(Model3);
+
+  // Set the video mode
+  char baseTitleStr[128];
+  char titleStr[128];
+  totalXRes = xRes = s_runtime_config["XResolution"].ValueAs<unsigned>();
+  totalYRes = yRes = s_runtime_config["YResolution"].ValueAs<unsigned>();
+  snprintf(baseTitleStr, sizeof(baseTitleStr), "Supermodel - %s", game.title.c_str());
+  SDL_SetWindowTitle(s_window, baseTitleStr);
+  SDL_SetWindowSize(s_window, totalXRes, totalYRes);
+#ifdef __SWITCH__
+  SwitchRebindGL("resizing the window");
+#endif
+
+  int xpos = s_runtime_config["WindowXPosition"].ValueAsDefault<int>(SDL_WINDOWPOS_CENTERED);
+  int ypos = s_runtime_config["WindowYPosition"].ValueAsDefault<int>(SDL_WINDOWPOS_CENTERED);
+  SDL_SetWindowPosition(s_window, xpos, ypos);
+
+  if (s_runtime_config["BorderlessWindow"].ValueAs<bool>())
+  {
+    SDL_SetWindowBordered(s_window, SDL_FALSE);
+  }
+
+  SetFullScreenRefreshRate();
+
+  bool stretch = s_runtime_config["Stretch"].ValueAs<bool>();
+  bool fullscreen = s_runtime_config["FullScreen"].ValueAs<bool>();
+  if (Result::OKAY != ResizeGLScreen(&xOffset, &yOffset ,&xRes, &yRes, &totalXRes, &totalYRes, !stretch, fullscreen))
+    return 1;
+
+  // Info log GL information
+  PrintGLInfo(false, true, false);
+
+  // Initialize audio system
+  SetAudioType(game.audio);
+#ifdef __SWITCH2__
+  RunState::Step(RunState::Stage::Starting, "starting the sound");
+#endif
+  if (Result::OKAY != OpenAudio(s_runtime_config))
+    return 1;
+
+  // Hide mouse if fullscreen, enable crosshairs for gun games
+  Inputs->GetInputSystem()->SetMouseVisibility(!s_runtime_config["FullScreen"].ValueAs<bool>());
+  gameHasLightguns = !!(game.inputs & (Game::INPUT_GUN1|Game::INPUT_GUN2));
+  gameHasLightguns |= game.name == "lostwsga";
+  currentInputs = game.inputs;
+  if (gameHasLightguns)
+    videoInputs = Inputs;
+  else
+    videoInputs = nullptr;
+#ifdef __SWITCH2__
+  const PadLayout::Group buttonGroup = GameButtons::GroupOf(game);
+  GameButtons::Configure(s_runtime_config, buttonGroup);
+  const bool aimGun = !!(game.inputs & (Game::INPUT_GUN1 | Game::INPUT_ANALOG_GUN1));
+  const bool aimGame = aimGun || !!(game.inputs & Game::INPUT_ANALOG_JOYSTICK);
+  aimInputs = aimGun ? Inputs : nullptr;
+  if (aimGame)
+  {
+    const SwitchAim::Settings aim = ReadAimSettings(s_runtime_config);
+    SwitchAim::Configure(aim);
+    static const char *const names[] = { "stick", "gyro", "mouse" };
+    InfoLog("Aim: player 1 %s, player 2 %s, circle %s", names[std::clamp(aim.source[0], 0, 2)], names[std::clamp(aim.source[1], 0, 2)],
+            GamePresets::Circle() ? "on" : "the game's own");
+  }
+#endif
+
+  // Attach the inputs to the emulator
+  Model3->AttachInputs(Inputs);
+
+  // Attach the outputs to the emulator
+  if (Outputs != nullptr)
+    Model3->AttachOutputs(Outputs);
+
+  // Frame timing
+  s_perfCounterFrequency = SDL_GetPerformanceFrequency();
+  uint64_t perfCountPerFrame = s_perfCounterFrequency * 1000 / GetDesiredRefreshRateMilliHz();
+  uint64_t nextTime = 0;
+
+#ifdef __SWITCH2__
+  SwitchProfile::ConfigureScale(s_runtime_config["LowestResolution"].ValueAsDefault<int>(50), 1e6f / float(GetDesiredRefreshRateMilliHz()), int(RenderSize(yRes)));
+  DockedBoost::Start(s_runtime_config["DockedBoost"].ValueAsDefault<int>(0));
+#endif
+
+  // Initialize the renderers
+#ifdef __SWITCH2__
+  RunState::Step(RunState::Stage::Starting, "starting the graphics");
+#endif
+  SuperAA* superAA = new SuperAA(aaValue, CRTcolors, renderScale, renderScaleFilter);
+  superAA->Init(totalXRes, totalYRes);  // pass actual frame sizes here
+  CRender2D *Render2D = new CRender2D(s_runtime_config);
+  IRender3D *Render3D = s_runtime_config["New3DEngine"].ValueAs<bool>() ? ((IRender3D *) new New3D::CNew3D(s_runtime_config, Model3->GetGame().name)) : ((IRender3D *) new Legacy3D::CLegacy3D(s_runtime_config));
+
+  UpscaleMode upscaleMode = (UpscaleMode)s_runtime_config["UpscaleMode"].ValueAs<int>();
+
+#ifdef __SWITCH2__
+  // Settings of the pause menu. The emulation is paused when these are called.
+  unsigned menuEffects = 0;           // still to be carried out
+  int menuEffectFrames = 0;           // wait for the player to stop changing
+  int noController = 0;               // frames without any controller
+  bool askedForController = false;
+  auto timing = [&]() {
+    perfCountPerFrame = s_perfCounterFrequency * 1000 / GetDesiredRefreshRateMilliHz();
+    SwitchProfile::ConfigureScale(s_runtime_config["LowestResolution"].ValueAsDefault<int>(50), 1e6f / float(GetDesiredRefreshRateMilliHz()), int(RenderSize(yRes)));
+  };
+  // New renderers with the current settings, in place of the ones there are
+  auto newPicture = [&]() -> Result {
+    const uint64_t began = SwitchProfile::NowNs();
+    glFinish();
+    delete Render2D;
+    Render2D = nullptr;
+    delete Render3D;
+    Render3D = nullptr;
+    delete superAA;
+    superAA = nullptr;
+
+    // As the renderers expect it at the start of a game
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glUseProgram(0);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_BLEND);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    glStencilMask(0xFF);
+
+    ReadPictureSettings();
+    upscaleMode = (UpscaleMode)s_runtime_config["UpscaleMode"].ValueAs<int>();
+    const unsigned width = s_runtime_config["XResolution"].ValueAs<unsigned>();
+    const unsigned height = s_runtime_config["YResolution"].ValueAs<unsigned>();
+    const bool keepRatio = !s_runtime_config["Stretch"].ValueAs<bool>();
+    const bool resize = width != totalXRes || height != totalYRes;
+    totalXRes = xRes = width;
+    totalYRes = yRes = height;
+    if (resize)
+    {
+      // The same steps as at the start of a game, from a plain window
+      SwitchDisplay::Stop();
+      SDL_SetWindowFullscreen(s_window, 0);
+      SwitchRebindGL("leaving full screen");
+      SDL_SetWindowSize(s_window, int(width), int(height));
+      SwitchRebindGL("resizing the window");
+      if (Result::OKAY != ResizeGLScreen(&xOffset, &yOffset, &xRes, &yRes, &totalXRes, &totalYRes, keepRatio, s_runtime_config["FullScreen"].ValueAs<bool>()))
+        return Result::FAIL;
+    }
+    else
+      SetGLGeometry(&xOffset, &yOffset, &xRes, &yRes, &totalXRes, &totalYRes, keepRatio);
+
+    superAA = new SuperAA(aaValue, CRTcolors, renderScale, renderScaleFilter);
+    superAA->Init(totalXRes, totalYRes);
+    Render2D = new CRender2D(s_runtime_config);
+    Render3D = new New3D::CNew3D(s_runtime_config, Model3->GetGame().name);
+    if (Result::OKAY != Render2D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID(), upscaleMode) ||
+        Result::OKAY != Render3D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID()))
+      return Result::FAIL;
+    Model3->AttachRenderers(Render2D, Render3D, superAA);
+    Render3D->UploadTextures(0, 0, 0, 2048, 2048);      // all of them: the new one has none
+    InfoLog("Pause menu: new picture, %ux%u at %u,%u in a window of %ux%u, %.0f ms", xRes, yRes, xOffset, yOffset, totalXRes, totalYRes, double(SwitchProfile::NowNs() - began) / 1e6);
+    return Result::OKAY;
+  };
+  auto menuAim = [&]() {
+    InGameMenu::AimOptions aim;
+    aim.show = aimGame;
+    aim.gunGame = aimGun;
+    aim.player2 = aimGun && SwitchPads::Get(1).connected;
+    aim.source[0] = s_runtime_config["AimSourceP1"].ValueAsDefault<int>(0);
+    aim.source[1] = s_runtime_config["AimSourceP2"].ValueAsDefault<int>(0);
+    aim.linked = GameShare::Active();
+    aim.split = s_runtime_config["SplitJoyConsShooting"].ValueAsDefault<bool>(false);
+    // One Joy-Con is pointed like a gun in shooting games. The others are
+    // played with it sideways, as SDL has it.
+    aim.sideways = buttonGroup == PadLayout::Driving ? s_runtime_config["SidewaysDriving"].ValueAsDefault<bool>(true) : buttonGroup != PadLayout::Shooting;
+    aim.picture[0] = float(xOffset);
+    aim.picture[1] = float(yOffset);
+    aim.picture[2] = float(xRes);
+    aim.picture[3] = float(yRes);
+    return aim;
+  };
+  // Carries out what a setting needs. Returns false if there is no picture any more.
+  auto applyEffects = [&](unsigned effects) {
+    if (effects & GameSettings::Pads)
+      GameButtons::Configure(s_runtime_config, buttonGroup);
+    if (effects & GameSettings::Matched)
+      GameButtons::SetMatch(GameButtons::Match());
+    if (effects & (GameSettings::Aiming | GameSettings::Pads))
+      SwitchAim::Configure(ReadAimSettings(s_runtime_config));
+    if (effects & GameSettings::Clocks)
+    {
+      DockedBoost::Stop();
+      DockedBoost::Start(s_runtime_config["DockedBoost"].ValueAsDefault<int>(0));
+    }
+    if ((effects & GameSettings::Picture) && newPicture() != Result::OKAY)
+    {
+      // Back to what surely works
+      ErrorLog("Unable to change the picture with these settings.");
+      s_runtime_config.Get("XResolution").SetValue(1280);
+      s_runtime_config.Get("YResolution").SetValue(720);
+      s_runtime_config.Get("FullScreen").SetValue(true);
+      s_runtime_config.Get("Supersampling").SetValue(1);
+      s_runtime_config.Get("RenderScale").SetValue(100);
+      if (newPicture() != Result::OKAY)
+        return false;
+      InGameMenu::ShowMessage("That did not work: back to 1280x720");
+    }
+    if (effects & (GameSettings::Picture | GameSettings::Timing))
+      timing();
+    if (effects & (GameSettings::Picture | GameSettings::Aiming | GameSettings::Pads))
+      InGameMenu::SetAimOptions(menuAim());
+    SwitchProfile::FrameGap();
+    return true;
+  };
+#endif
+#ifdef __SWITCH2__
+  auto readMatch = [&]() {
+    const char *key = GameButtons::MatchKey(game);
+    GameButtons::SetMatch(key ? GameButtons::ReadMatch(s_runtime_config[key].ValueAsDefault<std::string>("none")) : GameButtons::Match());
+  };
+#endif
+#ifdef __SWITCH__
+  auto openMenu = [&]() {
+    s_pausedBeforeMenu = paused;
+    if (!paused)
+    {
+      Model3->PauseThreads();
+      SetAudioEnabled(false);
+    }
+    paused = true;
+    InGameMenu::AimOptions aimOptions;
+#ifdef __SWITCH2__
+    if (matchPoint >= 0)
+    {
+      InfoLog("Matching the game's circle: given up.");
+      readMatch();
+    }
+    matchPoint = -1;
+    GameButtons::HoldGun(false);
+    aimOptions = menuAim();
+    GameSettings::Context context;
+    context.aimed = aimGame;
+    context.gunGame = aimGun;
+    context.music = !Model3->GetGame().mpeg_board.empty();
+    context.group = buttonGroup;
+    context.match = aimGun ? GameButtons::MatchKey(game) : nullptr;
+    for (int player = 0; player < SwitchAim::kPlayers; player++)
+    {
+      const std::string aim = SwitchAim::Describe(player);
+      if (!aim.empty())
+        InfoLog("%s", aim.c_str());
+    }
+    GamePresets::SetDocked(SwitchDisplay::Docked());
+    InGameMenu::UseSettings(&s_runtime_config, context, &game);
+    if (!aimGame)
+      SwitchAim::Configure(ReadAimSettings(s_runtime_config));   // for the menu's pointer
+#endif
+    InGameMenu::Open(HasSaveState(Model3), int(s_saveSlot), aimOptions);
+  };
+#endif
+#ifdef __SWITCH2__
+  /*
+   * L.A. Machineguns and The Ocean Hunter draw a circle of their own. Is it not
+   * where the player aims, the gun is held still at two points, and the player
+   * lays our circle on the game's each time.
+   */
+  constexpr float kMatchGun[2] = { 0.3f, 0.7f };
+  constexpr int kMatchSettles = 90;       // frames until the game's circle has arrived
+  float matchAt[2][2] = {};
+  int matchFrames = 0;
+  auto updateMatch = [&]() {
+    matchFrames++;
+    GameButtons::HoldGun(true, kMatchGun[matchPoint], kMatchGun[matchPoint]);
+    const bool ready = matchFrames >= kMatchSettles;
+    const std::string step = std::to_string(matchPoint + 1) + " of 2: ";
+    InGameMenu::ShowMessage((step + (ready ? "put the red circle on the game's own circle and shoot.\nIt stands still meanwhile. To stop: pause menu."
+                                           : "wait until the game's own circle stands still.\nTo stop: pause menu.")).c_str(), 1);
+    float x, y;
+    if (!ready || !GameButtons::Pressed(0, PadLayout::Shoot) || !GameButtons::AimPoint(0, x, y))
+      return;
+    matchAt[matchPoint][0] = x;
+    matchAt[matchPoint][1] = y;
+    InfoLog("Matching the game's circle: the gun at %.2f, %.2f; the circle at %.3f, %.3f", kMatchGun[matchPoint], kMatchGun[matchPoint], x, y);
+    matchFrames = 0;
+    if (++matchPoint < 2)
+      return;
+    matchPoint = -1;
+    GameButtons::HoldGun(false);
+    GameButtons::Match match;
+    if (!GameButtons::SolveMatch(kMatchGun, matchAt, match))
+    {
+      InGameMenu::ShowMessage("That does not fit together. Nothing has changed.", 4);
+      return;
+    }
+    const std::string text = GameButtons::MatchText(match);
+    const char *key = GameButtons::MatchKey(game);
+    GameSettings::SetText(key, text, s_runtime_config);
+    SaveMenuSettings(GameSettings::TakeChanges());
+    GameButtons::SetMatch(match);
+    InGameMenu::ShowMessage("Matched. The game's circle now goes where you point.", 4);
+  };
+#endif
+
+  if (Result::OKAY != Render2D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID(), upscaleMode))
+    goto QuitError;
+  if (Result::OKAY != Render3D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID()))
+    goto QuitError;
+
+  Model3->AttachRenderers(Render2D,Render3D, superAA);
+#ifdef __SWITCH2__
+  SideArt::Prepare(s_runtime_config, SideLayout());
+#endif
+
+  // Reset emulator
+#ifdef __SWITCH2__
+  RunState::Step(RunState::Stage::Starting, "running the first frame");
+#endif
+  Model3->Reset();
+
+  // Load initial save state if requested
+  if (!initialState.empty())
+    LoadState(Model3, initialState);
+
+#ifdef SUPERMODEL_DEBUGGER
+  // If debugger was supplied, set it as logger and attach it to system
+  oldLogger = GetLogger();
+  if (Debugger != NULL)
+  {
+    SetLogger(Debugger);
+    Debugger->Attach();
+  }
+#endif // SUPERMODEL_DEBUGGER
+
+#ifdef __SWITCH2__
+  // The game is ready: time to look at the controls. The gyro runs meanwhile,
+  // so that it has settled when the game begins.
+  if (ControlsScreen::IsOpen())
+  {
+    RunState::Step(RunState::Stage::Playing, "showing the controls, the game is ready");
+    SetAudioEnabled(false);
+    const bool running = ControlsScreen::Ready(s_runtime_config, game, 5, [&] {
+      if (aimGame)
+        SwitchAim::Update();
+    }, [&](int player, bool pressed) {
+      if (aimGame)
+        SwitchAim::Begin(player, pressed);
+    });
+    ControlsScreen::Close();
+    SetAudioEnabled(true);
+    GameButtons::Configure(s_runtime_config, buttonGroup);
+    if (!running)
+    {
+      SDL_Event quitEvent = {};
+      quitEvent.type = SDL_QUIT;
+      SDL_PushEvent(&quitEvent);        // for Inputs->Poll()
+    }
+    RunState::Step(RunState::Stage::Starting, "running the first frame");
+  }
+#endif
+
+  // Emulate!
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+  CFileLogger::SetBackground(true);     // the SD card must not hold up a frame
+#endif
+#ifdef __SWITCH2__
+  firstFrames("the controls");
+#endif
+  fpsFramesElapsed = 0;
+  prevFPSTicks = SDL_GetPerformanceCounter();
+  quit = false;
+  paused = false;
+  dumpTimings = false;
+#ifdef DEBUG
+  if (dynamic_cast<CModel3GraphicsState *>(Model3))
+  {
+    TestPolygonHeaderBits(Model3);
+    quit = true;
+  }
+#endif
+#ifdef __SWITCH2__
+  readMatch();
+  GameButtons::HoldGun(false);
+  matchPoint = -1;
+  GameShare::Go(s_runtime_config);
+#endif
+  while (!quit)
+  {
+    // Poll the inputs
+    if (!Inputs->Poll(&game, xOffset, yOffset, xRes, yRes))
+      quit = true;
+#ifdef __SWITCH2__
+    SwitchPads::Update();
+
+    // Every controller is gone, for 3 seconds: ask for one. SDL would do that
+    // on its own, but in the middle of a frame (see ControllerScreen.cpp).
+    if (SwitchPads::Get(0).connected || SwitchPads::Get(1).connected)
+    {
+      noController = 0;
+      askedForController = false;
+    }
+    else if (++noController >= 180 && !askedForController && playing)
+    {
+      askedForController = true;    // once, should it not be possible
+      if (CSDLInputSystem *sdl = dynamic_cast<CSDLInputSystem *>(Inputs->GetInputSystem().get()))
+      {
+        InfoLog("No controller any more: showing the controller screen.");
+        if (!paused)
+        {
+          Model3->PauseThreads();
+          SetAudioEnabled(false);
+        }
+        GameShare::Pause(true);
+        sdl->ChangeControllers([&] { ControllerScreen::Show(ControllerScreen::PlayersOf(game), false); });
+        if (!paused)
+        {
+          Model3->ResumeThreads();
+          SetAudioEnabled(true);
+        }
+        SwitchProfile::FrameGap();
+        nextTime = 0;
+      }
+    }
+
+    GameShare::Pause(paused);
+    {
+      const std::string news = GameShare::Update(s_runtime_config);
+      if (!news.empty() && !InGameMenu::IsOpen())
+        InGameMenu::ShowMessage(news.c_str(), 6);
+    }
+
+    firstFrames("the gyro");
+    if (InGameMenu::IsOpen())
+      SwitchAim::Update();          // moves the menu's pointer
+    else if (aimGame)
+      SwitchAim::Update(paused);
+    for (const std::string &note : SwitchAim::TakeNotes())
+      InfoLog("%s", note.c_str());
+    if (SwitchAim::RemindToCalibrate() && !InGameMenu::IsOpen())
+      InGameMenu::ShowMessage("New gyro: lay the Joy-Con on a table for ten seconds, once.\nIt calibrates itself. Or: pause menu, Settings, Controls.", 8);
+    // Back from the HOME menu, or from sleep: the controller points somewhere else
+    if (aimGame && playing && SwitchAim::TakeLost() && !InGameMenu::IsOpen() && !paused)
+    {
+      openMenu();
+      InGameMenu::OnlyTarget();
+    }
+    if (matchPoint >= 0 && !paused)
+      updateMatch();
+    GameButtons::Apply(game, Inputs);
+#endif
+
+#ifdef __SWITCH2__
+    firstFrames("the game");
+#endif
+    // Render if paused, otherwise run a frame
+    if (paused)
+      Model3->RenderFrame();
+    else
+      Model3->RunFrame();
+#ifdef __SWITCH2__
+    RunState::Frame();
+    if (!playing && ++watchedFrames >= kWatchedFrames)
+    {
+      RunState::Step(RunState::Stage::Playing, "playing " + game.name);
+      CFileLogger::SetBackground(true);     // the SD card must not hold up a frame
+      SwitchProfile::FrameGap();
+      playing = true;
+    }
+    firstFrames("the controls");
+#endif
+
+#ifdef SUPERMODEL_DEBUGGER
+    bool processUI = true;
+    if (Debugger != NULL)
+    {
+      Debugger->Poll();
+
+      // Check if debugger requests exit or pause
+      if (Debugger->CheckExit())
+      {
+        quit = true;
+        processUI = false;
+      }
+      else if (Debugger->CheckPause())
+      {
+        paused = true;
+        processUI = false;
+      }
+    }
+    if (processUI)
+    {
+#endif // SUPERMODEL_DEBUGGER
+
+    // Check UI controls
+#ifdef __SWITCH__
+#ifdef __SWITCH2__
+    const bool switchExitCombo = SwitchPads::MenuCombo() || GameButtons::PausePressed();
+#else
+    const bool switchExitCombo = SwitchExitComboPressed();
+#endif
+    bool menuHandled = false;
+    if (InGameMenu::IsOpen())
+    {
+      // Pause menu: the emulation is paused while it is open
+      menuHandled = true;
+      const InGameMenu::Action action = InGameMenu::Update();
+#ifdef __SWITCH2__
+      if (action == InGameMenu::Action::SettingChanged)
+      {
+        // The picture takes a moment. It waits until the player has stopped at
+        // a value; the rest is done at once.
+        menuEffects |= InGameMenu::TakeEffects();
+        const unsigned now = menuEffects & ~unsigned(GameSettings::Picture | GameSettings::Timing);
+        if (now && !applyEffects(now))
+          goto QuitError;
+        menuEffects &= ~now;
+        menuEffectFrames = 40;
+      }
+      else if (menuEffects)
+      {
+        const bool closes = action != InGameMenu::Action::None && !InGameMenu::IsOpen();
+        if (--menuEffectFrames == 2 && (menuEffects & GameSettings::Picture))
+          InGameMenu::ShowMessage("One moment...");
+        if (menuEffectFrames <= 0 || (closes && action != InGameMenu::Action::Exit && action != InGameMenu::Action::Quit))
+        {
+          const unsigned effects = menuEffects;
+          menuEffects = 0;
+          if (!applyEffects(effects))
+            goto QuitError;
+        }
+      }
+#endif
+      if (action == InGameMenu::Action::SlotChanged)
+      {
+        s_saveSlot = unsigned(InGameMenu::CurrentSlot());
+        InGameMenu::SetHasSaveState(HasSaveState(Model3));
+      }
+#ifdef __SWITCH2__
+      else if (action == InGameMenu::Action::ChangeControllers)
+      {
+        if (CSDLInputSystem *sdl = dynamic_cast<CSDLInputSystem *>(Inputs->GetInputSystem().get()))
+        {
+          InfoLog("Pause menu: choosing controllers.");
+          sdl->ChangeControllers([&] { ControllerScreen::Show(ControllerScreen::PlayersOf(game), false); });
+          SwitchProfile::FrameGap();
+        }
+        InGameMenu::SetPlayer2(aimGun && SwitchPads::Get(1).connected);
+      }
+#endif
+      else if (action != InGameMenu::Action::None && action != InGameMenu::Action::SettingChanged)
+      {
+#ifdef __SWITCH2__
+        if (action == InGameMenu::Action::MatchCircle)
+        {
+          matchPoint = 0;
+          matchFrames = 0;
+          GameButtons::SetMatch(GameButtons::Match());      // the gun as it comes
+        }
+        SaveMenuSettings(GameSettings::TakeChanges());
+        SaveMenuSettings(SwitchAim::TakeFound());     // what the target has told about the gyro
+        menuEffects = 0;
+        if (!aimGame)
+          SwitchAim::Stop();        // it was only for the menu's pointer
+#endif
+#ifdef __SWITCH2__
+        // The state of one cabinet does not fit to the other as it is
+        if (GameShare::Active() && (action == InGameMenu::Action::SaveState || action == InGameMenu::Action::LoadState))
+          InGameMenu::ShowMessage("Not with two linked cabinets");
+        else
+#endif
+        if (action == InGameMenu::Action::SaveState)
+          InGameMenu::ShowMessage(SaveState(Model3) ? "State saved" : "Could not save the state");
+        else if (action == InGameMenu::Action::LoadState)
+          InGameMenu::ShowMessage(LoadState(Model3) ? "State loaded" : "Could not load the state");
+
+        if (action == InGameMenu::Action::Exit)
+        {
+          quit = true;
+          s_exitToGameList = true;    // back to the game list instead of the Homebrew Menu
+          InfoLog("Pause menu: leaving the game.");
+        }
+        else if (action == InGameMenu::Action::Quit)
+        {
+          quit = true;
+          s_exitToGameList = false;   // back to the Homebrew Menu
+          InfoLog("Pause menu: quitting.");
+        }
+        else
+        {
+          paused = s_pausedBeforeMenu;
+          SwitchProfile::FrameGap();
+          if (!paused)
+          {
+            Model3->ResumeThreads();
+            SetAudioEnabled(true);
+          }
+        }
+      }
+    }
+    else if (Inputs->uiExit->Pressed() || switchExitCombo)
+    {
+      // - and + open the pause menu (Save State, Load State, Exit, Cancel)
+      menuHandled = true;
+      openMenu();
+    }
+    if (menuHandled)
+    {
+    }
+    else
+#else
+    const bool switchExitCombo = false;
+#endif
+    if (Inputs->uiExit->Pressed() || switchExitCombo)
+    {
+      // Quit emulator
+      quit = true;
+#ifdef __SWITCH__
+      // Back to the game list instead of the Homebrew Menu.
+      s_exitToGameList = true;
+      InfoLog("Exit combo pressed (%s); leaving the game.", switchExitCombo ? "- and +" : "InputUIExit");
+#endif
+    }
+    else if (Inputs->uiReset->Pressed())
+    {
+      if (!paused)
+      {
+        Model3->PauseThreads();
+        SetAudioEnabled(false);
+      }
+
+      // Reset emulator
+      Model3->Reset();
+
+#ifdef SUPERMODEL_DEBUGGER
+      // If debugger was supplied, reset it too
+      if (Debugger != NULL)
+        Debugger->Reset();
+#endif // SUPERMODEL_DEBUGGER
+
+      if (!paused)
+      {
+        Model3->ResumeThreads();
+        SetAudioEnabled(true);
+      }
+
+      puts("Model 3 reset.");
+    }
+    else if (Inputs->uiPause->Pressed())
+    {
+      // Toggle emulator paused flag
+      paused = !paused;
+
+      if (paused)
+      {
+        Model3->PauseThreads();
+        SetAudioEnabled(false);
+        snprintf(titleStr, sizeof(titleStr), "%s (Paused)", baseTitleStr);
+        SDL_SetWindowTitle(s_window, titleStr);
+      }
+      else
+      {
+        Model3->ResumeThreads();
+        SetAudioEnabled(true);
+        SDL_SetWindowTitle(s_window, baseTitleStr);
+      }
+
+      // Send paused value as output
+      if (Outputs != NULL)
+        Outputs->SetValue(OutputPause, paused);
+    }
+    else if (Inputs->uiFullScreen->Pressed())
+    {
+      // Toggle emulator fullscreen
+      s_runtime_config.Get("FullScreen").SetValue(!s_runtime_config["FullScreen"].ValueAs<bool>());
+
+      // Delete renderers and recreate them afterwards since GL context will most likely be lost when switching from/to fullscreen
+      delete Render2D;
+      Render2D = nullptr;
+
+      // Resize screen
+      totalXRes = xRes = s_runtime_config["XResolution"].ValueAs<unsigned>();
+      totalYRes = yRes = s_runtime_config["YResolution"].ValueAs<unsigned>();
+      bool stretchc = s_runtime_config["Stretch"].ValueAs<bool>();
+      bool fullscreenc = s_runtime_config["FullScreen"].ValueAs<bool>();
+      if (Result::OKAY != ResizeGLScreen(&xOffset,&yOffset,&xRes,&yRes,&totalXRes,&totalYRes,!stretchc,fullscreenc))
+        goto QuitError;
+
+      // Recreate renderers and attach to the emulator
+      superAA->Init(totalXRes, totalYRes);
+      Render2D = new CRender2D(s_runtime_config);
+
+      if (Result::OKAY != Render2D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID(), upscaleMode))
+        goto QuitError;
+      if (Result::OKAY != Render3D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID()))
+        goto QuitError;
+
+      Model3->AttachRenderers(Render2D, Render3D, superAA);
+
+      Inputs->GetInputSystem()->SetMouseVisibility(!s_runtime_config["FullScreen"].ValueAs<bool>());
+    }
+    else if (Inputs->uiSaveState->Pressed())
+    {
+      if (!paused)
+      {
+        Model3->PauseThreads();
+        SetAudioEnabled(false);
+      }
+
+      // Save game state
+      SaveState(Model3);
+
+      if (!paused)
+      {
+        Model3->ResumeThreads();
+        SetAudioEnabled(true);
+      }
+    }
+    else if (Inputs->uiChangeSlot->Pressed())
+    {
+      // Change save slot
+      ++s_saveSlot;
+      s_saveSlot %= 10; // clamp to [0,9]
+      printf("Save slot: %d\n", s_saveSlot);
+    }
+    else if (Inputs->uiLoadState->Pressed())
+    {
+      if (!paused)
+      {
+        Model3->PauseThreads();
+        SetAudioEnabled(false);
+      }
+
+      // Load game state
+      LoadState(Model3);
+
+#ifdef SUPERMODEL_DEBUGGER
+      // If debugger was supplied, reset it after loading state
+      if (Debugger != NULL)
+        Debugger->Reset();
+#endif // SUPERMODEL_DEBUGGER
+
+      if (!paused)
+      {
+        Model3->ResumeThreads();
+        SetAudioEnabled(true);
+      }
+    }
+    else if (Inputs->uiMusicVolUp->Pressed())
+    {
+      // Increase music volume by 10%
+      if (!Model3->GetGame().mpeg_board.empty())
+      {
+        int vol = (std::min)(200, s_runtime_config["MusicVolume"].ValueAs<int>() + 10);
+        s_runtime_config.Get("MusicVolume").SetValue(vol);
+        printf("Music volume: %d%%", vol);
+        if (200 == vol)
+          puts(" (maximum)");
+        else
+          printf("\n");
+      }
+      else
+        puts("This game does not have an MPEG music board.");
+    }
+    else if (Inputs->uiMusicVolDown->Pressed())
+    {
+      // Decrease music volume by 10%
+      if (!Model3->GetGame().mpeg_board.empty())
+      {
+        int vol = (std::max)(0, s_runtime_config["MusicVolume"].ValueAs<int>() - 10);
+        s_runtime_config.Get("MusicVolume").SetValue(vol);
+        printf("Music volume: %d%%", vol);
+        if (0 == vol)
+          puts(" (muted)");
+        else
+          printf("\n");
+      }
+      else
+        puts("This game does not have an MPEG music board.");
+    }
+    else if (Inputs->uiSoundVolUp->Pressed())
+    {
+      // Increase sound volume by 10%
+    int vol = (std::min)(200, s_runtime_config["SoundVolume"].ValueAs<int>() + 10);
+      s_runtime_config.Get("SoundVolume").SetValue(vol);
+      printf("Sound volume: %d%%", vol);
+      if (200 == vol)
+        puts(" (maximum)");
+      else
+        printf("\n");
+    }
+    else if (Inputs->uiSoundVolDown->Pressed())
+    {
+      // Decrease sound volume by 10%
+      int vol = (std::max)(0, s_runtime_config["SoundVolume"].ValueAs<int>() - 10);
+      s_runtime_config.Get("SoundVolume").SetValue(vol);
+      printf("Sound volume: %d%%", vol);
+      if (0 == vol)
+        puts(" (muted)");
+      else
+        printf("\n");
+    }
+#ifdef SUPERMODEL_DEBUGGER
+    else if (Inputs->uiDumpInpState->Pressed())
+    {
+      // Dump input states
+      Inputs->DumpState(&game);
+    }
+    else if (Inputs->uiDumpTimings->Pressed())
+    {
+      dumpTimings = !dumpTimings;
+    }
+#endif
+    else if (Inputs->uiSelectCrosshairs->Pressed() && gameHasLightguns)
+    {
+      int crosshairs = (s_runtime_config["Crosshairs"].ValueAs<unsigned>() + 1) & 3;
+      s_runtime_config.Get("Crosshairs").SetValue(crosshairs);
+      switch (crosshairs)
+      {
+      case 0: puts("Crosshairs disabled.");             break;
+      case 3: puts("Crosshairs enabled.");              break;
+      case 1: puts("Showing Player 1 crosshair only."); break;
+      case 2: puts("Showing Player 2 crosshair only."); break;
+      }
+    }
+    else if (Inputs->uiClearNVRAM->Pressed())
+    {
+      // Clear NVRAM
+      Model3->ClearNVRAM();
+      puts("NVRAM cleared.");
+    }
+    else if (Inputs->uiToggleFrLimit->Pressed())
+    {
+      // Toggle frame limiting
+      s_runtime_config.Get("Throttle").SetValue(!s_runtime_config["Throttle"].ValueAs<bool>());
+      printf("Frame limiting: %s\n", s_runtime_config["Throttle"].ValueAs<bool>() ? "On" : "Off");
+    }
+    else if (Inputs->uiScreenshot->Pressed())
+    {
+      // Make a screenshot
+      Screenshot();
+    }
+#ifdef SUPERMODEL_DEBUGGER
+      else if (Debugger != NULL && Inputs->uiEnterDebugger->Pressed())
+      {
+        // Break execution and enter debugger
+        Debugger->ForceBreak(true);
+      }
+    }
+#endif // SUPERMODEL_DEBUGGER
+
+    // Refresh rate (frame limiting)
+    bool limit = s_runtime_config["Throttle"].ValueAs<bool>();
+#ifdef __SWITCH2__
+    // Into or out of the dock: VSync can be for the dock only. Out of it, the
+    // limiter then takes over from the TV.
+    static int s_interval = -1;
+    const int interval = SwapInterval();
+    if (s_interval >= 0 && interval != s_interval)
+      SDL_GL_SetSwapInterval(interval);
+    s_interval = interval;
+    limit |= !interval && PlayOptions::ReadVSync(s_runtime_config) == PlayOptions::VSyncDocked;
+#endif
+    if (paused || limit)
+    {
+        SuperSleepUntil(nextTime);
+        nextTime = SDL_GetPerformanceCounter() + perfCountPerFrame;
+    }
+#ifdef __SWITCH2__
+    // With VSync and no limiter, the screen sets the speed: it has to be 60 Hz
+    SwitchDisplay::Update(s_runtime_config["HandheldScreen120Hz"].ValueAsDefault<bool>(true) && (limit || !interval));
+#endif
+
+    // Measure frame rate
+    uint64_t currentFPSTicks = SDL_GetPerformanceCounter();
+    if (s_runtime_config["ShowFrameRate"].ValueAs<bool>())
+    {
+      fpsFramesElapsed += 1;
+#ifdef __SWITCH__
+      // Where each frame's time goes (Supermodel's own per-frame timings, in
+      // ms), averaged for the 5-second log line below. With MultiThreaded the
+      // PowerPC runs alongside rendering, so the slowest of the two sets the pace.
+      struct SwitchTimingSums { uint64_t ppc = 0, render = 0, snd = 0, drv = 0, frame = 0; uint32_t maxPpc = 0, maxRender = 0, n = 0; };
+      static SwitchTimingSums s_timing;
+      if (CModel3 *M = dynamic_cast<CModel3 *>(Model3))
+      {
+        FrameTimings t = M->GetTimings();
+        s_timing.ppc += t.ppcTicks;       s_timing.maxPpc = std::max(s_timing.maxPpc, (uint32_t)t.ppcTicks);
+        s_timing.render += t.renderTicks; s_timing.maxRender = std::max(s_timing.maxRender, (uint32_t)t.renderTicks);
+        s_timing.snd += t.sndTicks;
+        s_timing.drv += t.drvTicks;
+        s_timing.frame += t.frameTicks;
+        s_timing.n++;
+      }
+#endif
+      uint64_t measurementTicks = currentFPSTicks - prevFPSTicks;
+      if (measurementTicks >= s_perfCounterFrequency) // update FPS every 1 second (s_perfCounterFrequency is how many perf ticks in one second)
+      {
+        double fps = double(fpsFramesElapsed) / (double(measurementTicks) / double(s_perfCounterFrequency));
+        snprintf(titleStr, sizeof(titleStr), "%s - %1.3f FPS%s", baseTitleStr, fps, paused ? " (Paused)" : "");
+        SDL_SetWindowTitle(s_window, titleStr);
+#ifdef __SWITCH__
+        // No window title on the Switch: log the frame rate every 5 seconds.
+        static unsigned s_fpsLogCounter = 0;
+        if (++s_fpsLogCounter >= 5)
+        {
+          InfoLog("FPS: %1.1f%s", fps, paused ? " (paused)" : "");
+          if (s_timing.n)
+            InfoLog("Time per frame (ms, budget 17.4): PowerPC %.1f (max %u), render %.1f (max %u), sound %.1f, drive board %.1f, whole frame %.1f",
+                    double(s_timing.ppc) / s_timing.n, s_timing.maxPpc,
+                    double(s_timing.render) / s_timing.n, s_timing.maxRender,
+                    double(s_timing.snd) / s_timing.n, double(s_timing.drv) / s_timing.n,
+                    double(s_timing.frame) / s_timing.n);
+          s_timing = SwitchTimingSums();
+          SwitchProfile::Report();
+#ifdef __SWITCH2__
+          SwitchDisplay::Report();
+          DockedBoost::Report();
+          {
+            static int s_reports = 0;
+            unsigned threads = 0;
+            if (++s_reports % 6 == 1)
+            {
+              const unsigned deepest = ThreadStacksDeepest(&threads);
+              InfoLog("Driver threads: %u, deepest stack %u KB (libounce gives 128)", threads, deepest);
+            }
+          }
+#endif
+          s_fpsLogCounter = 0;
+        }
+#endif
+        prevFPSTicks = currentFPSTicks;   // reset tick count
+        fpsFramesElapsed = 0;             // reset frame count
+      }
+    }
+
+    if (dumpTimings && !paused)
+    {
+      CModel3 *M = dynamic_cast<CModel3 *>(Model3);
+      if (M)
+        M->DumpTimings();
+    }
+  }
+
+#ifdef __SWITCH__
+  CFileLogger::SetBackground(false);
+#endif
+  // Make sure all threads are paused before shutting down
+  InfoLog("Stopping emulation...");
+#ifdef __SWITCH2__
+  RunState::Step(RunState::Stage::Closing, "closing " + game.name);
+  GameShare::Stop();
+#endif
+  Model3->PauseThreads();
+#ifdef __SWITCH__
+  InGameMenu::Shutdown();
+#endif
+#ifdef __SWITCH2__
+  if (aimGame)
+  {
+    for (int player = 0; player < SwitchAim::kPlayers; player++)
+    {
+      const std::string aim = SwitchAim::Describe(player);
+      if (!aim.empty())
+        InfoLog("%s", aim.c_str());
+    }
+  }
+  SaveMenuSettings(SwitchAim::TakeFound());       // zero points that were found while a controller lay still
+  SwitchAim::Stop();
+  aimInputs = nullptr;
+  DockedBoost::Stop();
+  SwitchDisplay::Stop();
+#endif
+
+#ifdef SUPERMODEL_DEBUGGER
+  // If debugger was supplied, detach it from system and restore old logger
+  if (Debugger != NULL)
+  {
+    Debugger->Detach();
+    SetLogger(oldLogger);
+  }
+#endif // SUPERMODEL_DEBUGGER
+
+  // Save NVRAM
+  InfoLog("Saving NVRAM...");
+  SaveNVRAM(Model3);
+
+  // Close audio
+  InfoLog("Closing audio...");
+  CloseAudio();
+
+  // Shut down renderers
+  InfoLog("Shutting down renderers...");
+  delete Render2D;
+  delete Render3D;
+  delete superAA;
+
+  return 0;
+
+  // Quit with an error
+QuitError:
+#ifdef __SWITCH2__
+  DockedBoost::Stop();
+#endif
+  delete Render2D;
+  delete Render3D;
+  delete superAA;
+
+  return 1;
+}
+
+
+/******************************************************************************
+ Entry Point and Command Line Processing
+******************************************************************************/
+
+// Configuration file is generated whenever it is not present. We no longer
+// distribute it with Supermodel to make it easier to upgrade Supermodel from
+// .zip archives without accidentally overwriting the configuration.
+static void WriteDefaultConfigurationFileIfNotPresent()
+{
+    // Test whether file exists by opening it
+    FILE* fp = fopen(s_configFilePath.c_str(), "r");
+    if (fp)
+    {
+        fclose(fp);
+        return;
+    }
+
+    // Write config
+    fp = fopen(s_configFilePath.c_str(), "w");
+    if (!fp)
+    {
+        ErrorLog("Unable to write default configuration file to %s", s_configFilePath.c_str());
+        return;
+    }
+    fputs(s_defaultConfigFileContents, fp);
+    fclose(fp);
+    InfoLog("Wrote default configuration file to %s", s_configFilePath.c_str());
+}
+
+// Create and configure inputs
+static Result ConfigureInputs(CInputs *Inputs, Util::Config::Node *fileConfig, Util::Config::Node *runtimeConfig, const Game &game, bool configure)
+{
+  static constexpr char configFileComment[] = {
+    ";\n"
+    "; Supermodel Configuration File\n"
+    ";\n"
+  };
+
+  Inputs->LoadFromConfig(*runtimeConfig);
+
+  // If the user wants to configure the inputs, do that now
+  if (configure)
+  {
+    std::string title("Supermodel - ");
+    if (game.name.empty())
+      title.append("Configuring Default Inputs...");
+    else
+      title.append(Util::Format() << "Configuring Inputs for: " << game.title);
+    SDL_SetWindowTitle(s_window, title.c_str());
+
+    // Extract the relevant INI section (which will be the global section if no
+    // game was specified, otherwise the game's node) in the file config, which
+    // will be written back to disk
+    Util::Config::Node *fileConfigRoot = game.name.empty() ? fileConfig : fileConfig->TryGet(game.name);
+    if (fileConfigRoot == nullptr)
+    {
+      fileConfigRoot = &fileConfig->Add(game.name);
+    }
+
+    // Configure the inputs
+    if (Inputs->ConfigureInputs(game, xOffset, yOffset, xRes, yRes))
+    {
+      // Write input configuration and input system settings to config file
+      Inputs->StoreToConfig(fileConfigRoot);
+      Util::Config::WriteINIFile(s_configFilePath, *fileConfig, configFileComment);
+
+      // Also save to runtime configuration in case we proceed and play
+      Inputs->StoreToConfig(runtimeConfig);
+    }
+    else
+      puts("Configuration aborted...");
+    puts("");
+  }
+
+  return Result::OKAY;
+}
+
+// Print game list
+static void PrintGameList(const std::string &xml_file, const std::map<std::string, Game> &games)
+{
+  if (games.empty())
+  {
+    puts("No games defined.");
+    return;
+  }
+  printf("Games defined in %s:\n", xml_file.c_str());
+  puts("");
+  puts("    ROM Set         Title");
+  puts("    -------         -----");
+  for (auto &v: games)
+  {
+    const Game &game = v.second;
+    printf("    %s", game.name.c_str());
+    for (size_t i = game.name.length(); i < 9; i++)  // pad for alignment (no game ID should be more than 9 letters)
+      printf(" ");
+    if (!game.version.empty())
+      printf("       %s (%s)\n", game.title.c_str(), game.version.c_str());
+    else
+      printf("       %s\n", game.title.c_str());
+  }
+}
+
+Util::Config::Node DefaultConfig();
+
+static void LogConfig(const Util::Config::Node &config)
+{
+#ifdef __SWITCH2__
+  // The log goes on for many games: only what the player has changed
+  const Util::Config::Node defaults = DefaultConfig();
+  InfoLog("Settings that are not the emulator's own:");
+#else
+  InfoLog("Runtime configuration:");
+#endif
+  for (auto &child: config)
+  {
+#ifdef __SWITCH2__
+    if (!child.Empty() && defaults[child.Key()].ValueAsDefault<std::string>("<none>") == child.ValueAs<std::string>())
+      continue;
+#endif
+    if (child.Empty())
+      InfoLog("  %s=<empty>", child.Key().c_str());
+    else
+      InfoLog("  %s=%s", child.Key().c_str(), child.ValueAs<std::string>().c_str());
+  }
+  InfoLog("");
+}
+
+Util::Config::Node DefaultConfig()
+{
+  Util::Config::Node config("Global");
+  
+  config.Set("GameXMLFile", s_gameXMLFilePath);
+  config.Set("InitStateFile", "");
+  // CModel3
+  config.Set("PowerPCFrequency", 0u, "Core", 0u, 200u);
+  config.Set("MultiThreaded", true,"Core");
+#ifdef HAVE_PPC_JIT
+  config.Set("PowerPCJit", true, "Core");     // ARM64 recompiler; 0 = interpreter
+#endif
+  config.Set("GPUMultiThreaded", true, "Core");
+  config.Set("IdleSkip", true, "Core");
+  // 2D and 3D graphics engines
+  config.Set("MultiTexture", false, "Legacy3D");
+  config.Set<std::string>("VertexShader", "", "Legacy3D", "", "");
+  config.Set<std::string>("FragmentShader", "", "Legacy3D", "", "");
+  
+  // CSoundBoard
+  config.Set("EmulateSound", true, "Sound");
+  config.Set("Balance", 0.0f, "Sound", -100.f, 100.f);
+  config.Set("BalanceLeftRight", 0.0f, "Sound", -100.f, 100.f);
+  config.Set("BalanceFrontRear", 0.0f, "Sound", -100.f, 100.f);
+  config.Set("NbSoundChannels", 4, "Sound", 0, 0, { 1,2,4 });
+  config.Set("SoundFreq", 57.6f, "Sound", 0.0f, 0.0f, { 57.524160f, 60.f }); // 60.0f? 57.524160f?
+  // CDSB
+  
+  config.Set("EmulateDSB", true, "Sound");
+  config.Set("SoundVolume", 100, "Sound", 0, 200);
+  config.Set("MusicVolume", 100, "Sound", 0, 200);
+  // Other sound options
+  config.Set("LegacySoundDSP", false, "Sound"); // New config option for games that do not play correctly with MAME's SCSP sound core.
+  // CDriveBoard
+  config.Set("ForceFeedback", false, "ForceFeedback");
+  
+  // Platform-specific/UI
+  config.Set("New3DEngine", true, "Video");
+  config.Set("QuadRendering", false, "Video");
+  config.Set("XResolution", 496, "Video");
+  config.Set("YResolution", 384, "Video");
+  config.SetEmpty("WindowXPosition");
+  config.SetEmpty("WindowYPosition");
+  config.Set("FullScreen", false, "Video");
+  config.Set("BorderlessWindow", false, "Video");
+  config.Set("Supersampling", 1, "Video", 1, 8);
+  config.Set("RenderScale", 100, "Video", 25, 100);
+  config.Set("RenderScaleFilter", 1, "Video", 0, 0, { 0,1 });       // 0 bilinear, 1 Catmull-Rom
+  config.Set("CRTcolors", int(0), "Video", 0, 0, { 0,1,2,3,4,5 });      // these might be more user friendly as strings
+  config.Set("UpscaleMode", 2, "Video", 0, 0, { 0,1,2,3 });             // to do make strings
+  config.Set("WideScreen", false, "Video");
+  config.Set("Stretch", false, "Video");
+  config.Set("WideBackground", false, "Video");
+#ifdef __SWITCH2__
+  config.Set("VSync", 0, "Video", 0, 2);             // 0 off, 1 on, 2 only in the dock
+#else
+  config.Set("VSync", true, "Video");
+#endif
+  config.Set("Throttle", true, "Video");
+  config.Set("RefreshRate", 60.0f, "Video", 0.0f, 0.0f, { 57.5f,60.f });
+  config.Set("ShowFrameRate", false, "Video");
+#ifdef __SWITCH__
+  config.Set("ShowFPSOnScreen", false, "General");   // frame counter in the top-left corner
+#endif
+#ifdef __SWITCH2__
+  // Controller tab (ControllerTab.cpp). AimSource: 0 stick, 1 gyro, 2 Joy-Con mouse
+  config.Set("AimSourceP1", 0, "Controller", 0, 2);
+  config.Set("AimSourceP2", 0, "Controller", 0, 2);
+  config.Set("GyroSensitivity", 100, "Controller", 25, 400);
+  config.Set("GyroSensitivityHandheld", 100, "Controller", 25, 400);
+  for (int sensor = 0; sensor < SwitchAim::kSensors; sensor++)      // found by calibrating
+    config.Set<std::string>(SwitchAim::ZeroKey(sensor), "none", "Controller", "", "");
+  config.Set("MouseSensitivity", 100, "Controller", 25, 400);
+  config.Set("GyroInvertX", false, "Controller");
+  config.Set("GyroInvertY", false, "Controller");
+  config.Set("MinusQuits", true, "Controller");
+  config.Set("CabinetSetup", true, "Controller");
+  config.Set("AskControllers", true, "Controller");
+  config.Set("CheckForUpdates", true, "Updates");
+  config.Set("RenameCovers", true, "Covers");         // CoverNames::kSetting
+  config.Set<std::string>("UpdateLater", "none", "Updates", "", "");   // a version the player put off
+  PlayOptions::AddSettings(&config);                 // top of the Video tab
+  GameShare::AddSettings(&config);
+  SideArt::AddSettings(&config);
+  Themes::AddSettings(&config);                      // Themes tab
+  ControlsScreen::AddSettings(&config);
+  GamePresets::AddSettings(&config);
+  GameButtons::AddSettings(&config);                 // Buttons tab (ButtonsTab.cpp)
+  config.Set("Model3NX2Config", 2, "Controller");    // settings file version, see UpdateOldSettings()
+#endif
+  config.Set("Crosshairs", int(0), "Video", 0, 0, { 0,1,2,3 });
+  config.Set<std::string>("CrosshairStyle", "vector", "Video", "", "", { "bmp","vector" });
+  config.Set("NoWhiteFlash", false, "Video");
+  config.Set("FlipStereo", false, "Sound");
+#ifdef SUPERMODEL_WIN32
+  config.Set<std::string>("InputSystem", "dinput", "Core", "", "", { "sdl","sdlgamepad","dinput","xinput","rawinput" });
+  // DirectInput ForceFeedback
+  config.Set("DirectInputConstForceLeftMax", 100, "ForceFeedback", 0, 100);
+  config.Set("DirectInputConstForceRightMax", 100, "ForceFeedback", 0, 100);
+  config.Set("DirectInputSelfCenterMax", 100, "ForceFeedback", 0, 100);
+  config.Set("DirectInputFrictionMax", 100, "ForceFeedback", 0, 100);
+  config.Set("DirectInputVibrateMax", 100, "ForceFeedback", 0, 100);
+  // XInput ForceFeedback
+  config.Set("XInputConstForceThreshold", 30, "ForceFeedback", 0, 100);
+  config.Set("XInputConstForceMax", 100, "ForceFeedback", 0, 100);
+  config.Set("XInputVibrateMax", 100, "ForceFeedback", 0, 100);
+  config.Set("XInputStereoVibration", true, "ForceFeedback");
+  // SDL ForceFeedback
+  config.Set("SDLConstForceMax", 100, "ForceFeedback", 0, 100);
+  config.Set("SDLSelfCenterMax", 100, "ForceFeedback", 0, 100);
+  config.Set("SDLFrictionMax", 100, "ForceFeedback", 0, 100);
+  config.Set("SDLVibrateMax", 100, "ForceFeedback", 0, 100);
+  config.Set("SDLConstForceThreshold", 30, "ForceFeedback", 0, 100);
+#ifdef NET_BOARD
+
+  // NetBoard
+  config.Set("Network", false, "Network");
+  config.Set("SimulateNet", true, "Network");
+  config.Set("PortIn", unsigned(1970), "Network");
+  config.Set("PortOut", unsigned(1971), "Network");
+  config.Set<std::string>("AddressOut", "127.0.0.1", "Network", "", "");
+#endif
+#else
+  config.Set<std::string>("InputSystem", "sdl", "Core", "", "", { "sdl","sdlgamepad" });
+  // SDL ForceFeedback
+  config.Set("SDLConstForceMax", 100, "ForceFeedback", 0, 100);
+  config.Set("SDLSelfCenterMax", 100, "ForceFeedback", 0, 100);
+  config.Set("SDLFrictionMax", 100, "ForceFeedback", 0, 100);
+  config.Set("SDLVibrateMax", 100, "ForceFeedback", 0, 100);
+  config.Set("SDLConstForceThreshold", 30, "ForceFeedback", 0, 100);
+#endif
+  config.Set<std::string>("Outputs", "none", "Misc", "", "", { "none","win" });
+  config.Set("DumpTextures", false, "Misc");
+
+  //
+  // Input sensitivity
+  //
+  config.Set<unsigned>("InputDigitalSensitivity", DEFAULT_DIGITAL_SENSITIVITY, "Sensitivity", 0, 100);
+  config.Set<unsigned>("InputDigitalDecaySpeed", DEFAULT_DIGITAL_DECAYSPEED, "Sensitivity", 0, 100);
+  config.Set<unsigned>("InputKeySensitivity", DEFAULT_DIGITAL_SENSITIVITY, "Sensitivity", 0, 100);
+  config.Set<unsigned>("InputKeyDecaySpeed", DEFAULT_DIGITAL_DECAYSPEED, "Sensitivity", 0, 100);
+
+  config.Set<unsigned>("InputMouseXDeadZone", DEFAULT_MSE_DEADZONE, "Sensitivity", 0, 100);
+  config.Set<unsigned>("InputMouseYDeadZone", DEFAULT_MSE_DEADZONE, "Sensitivity", 0, 100);
+  config.Set<unsigned>("InputMouseZDeadZone", DEFAULT_MSE_DEADZONE, "Sensitivity", 0, 100);
+
+  //
+  // controls
+  //
+
+  // Common
+  config.Set<std::string>("InputStart1", "KEY_1,JOY1_BUTTON9", "Input", "", "");
+  config.Set<std::string>("InputStart2", "KEY_2,JOY2_BUTTON9", "Input", "", "");
+  config.Set<std::string>("InputCoin1", "KEY_3,JOY1_BUTTON10", "Input", "", "");
+  config.Set<std::string>("InputCoin2", "KEY_4,JOY2_BUTTON10", "Input", "", "");
+  config.Set<std::string>("InputServiceA", "KEY_5", "Input", "", "");
+  config.Set<std::string>("InputServiceB", "KEY_7", "Input", "", "");
+  config.Set<std::string>("InputTestA", "KEY_6", "Input", "", "");
+  config.Set<std::string>("InputTestB", "KEY_8", "Input", "", "");
+
+  // 4-way digital joysticks
+  config.Set<std::string>("InputJoyUp", "KEY_UP,JOY1_UP", "Input", "", "");
+  config.Set<std::string>("InputJoyDown", "KEY_DOWN,JOY1_DOWN", "Input", "", "");
+  config.Set<std::string>("InputJoyLeft", "KEY_LEFT,JOY1_LEFT", "Input", "", "");
+  config.Set<std::string>("InputJoyRight", "KEY_RIGHT,JOY1_RIGHT", "Input", "", "");
+  config.Set<std::string>("InputJoyUp2", "JOY2_UP", "Input", "", "");
+  config.Set<std::string>("InputJoyDown2", "JOY2_DOWN", "Input", "", "");
+  config.Set<std::string>("InputJoyLeft2", "JOY2_LEFT", "Input", "", "");
+  config.Set<std::string>("InputJoyRight2", "JOY2_RIGHT", "Input", "", "");
+
+  // Fighting game buttons
+  config.Set<std::string>("InputPunch", "KEY_A,JOY1_BUTTON1", "Input", "", "");
+  config.Set<std::string>("InputKick", "KEY_S,JOY1_BUTTON2", "Input", "", "");
+  config.Set<std::string>("InputGuard", "KEY_D,JOY1_BUTTON3", "Input", "", "");
+  config.Set<std::string>("InputEscape", "KEY_F,JOY1_BUTTON4", "Input", "", "");
+  config.Set<std::string>("InputPunch2", "JOY2_BUTTON1", "Input", "", "");
+  config.Set<std::string>("InputKick2", "JOY2_BUTTON2", "Input", "", "");
+  config.Set<std::string>("InputGuard2", "JOY2_BUTTON3", "Input", "", "");
+  config.Set<std::string>("InputEscape2", "JOY2_BUTTON4", "Input", "", "");
+
+  // Spikeout buttons
+  config.Set<std::string>("InputShift", "KEY_A,JOY1_BUTTON1", "Input", "", "");
+  config.Set<std::string>("InputBeat", "KEY_S,JOY1_BUTTON2", "Input", "", "");
+  config.Set<std::string>("InputCharge", "KEY_D,JOY1_BUTTON3", "Input", "", "");
+  config.Set<std::string>("InputJump", "KEY_F,JOY1_BUTTON4", "Input", "", "");
+
+  // Virtua Striker buttons
+  config.Set<std::string>("InputShortPass", "KEY_A,JOY1_BUTTON1", "Input", "", "");
+  config.Set<std::string>("InputLongPass", "KEY_S,JOY1_BUTTON2", "Input", "", "");
+  config.Set<std::string>("InputShoot", "KEY_D,JOY1_BUTTON3", "Input", "", "");
+  config.Set<std::string>("InputShortPass2", "JOY2_BUTTON1", "Input", "", "");
+  config.Set<std::string>("InputLongPass2", "JOY2_BUTTON2", "Input", "", "");
+  config.Set<std::string>("InputShoot2", "JOY2_BUTTON3", "Input", "", "");
+
+  // Steering wheel
+  config.Set<std::string>("InputSteeringLeft", "KEY_LEFT", "Input", "", "");
+  config.Set<std::string>("InputSteeringRight", "KEY_RIGHT", "Input", "", "");
+  config.Set<std::string>("InputSteering", "JOY1_XAXIS", "Input", "", "");
+
+  // Pedals
+  config.Set<std::string>("InputAccelerator", "KEY_UP,JOY1_UP", "Input", "", "");
+  config.Set<std::string>("InputBrake", "KEY_DOWN,JOY1_DOWN", "Input", "", "");
+
+  // Up/down shifter manual transmission (all racers)
+  config.Set<std::string>("InputGearShiftUp", "KEY_Y", "Input", "", "");
+  config.Set<std::string>("InputGearShiftDown", "KEY_H", "Input", "", "");
+
+  // 4-Speed manual transmission (Daytona 2, Sega Rally 2, Scud Race)
+  config.Set<std::string>("InputGearShift1", "KEY_Q,JOY1_BUTTON5", "Input", "", "");
+  config.Set<std::string>("InputGearShift2", "KEY_W,JOY1_BUTTON6", "Input", "", "");
+  config.Set<std::string>("InputGearShift3", "KEY_E,JOY1_BUTTON7", "Input", "", "");
+  config.Set<std::string>("InputGearShift4", "KEY_R,JOY1_BUTTON8", "Input", "", "");
+  config.Set<std::string>("InputGearShiftN", "KEY_T", "Input", "", "");
+
+  // VR4 view change buttons (Daytona 2, Le Mans 24, Scud Race)
+  config.Set<std::string>("InputVR1", "KEY_A,JOY1_BUTTON1", "Input", "", "");
+  config.Set<std::string>("InputVR2", "KEY_S,JOY1_BUTTON2", "Input", "", "");
+  config.Set<std::string>("InputVR3", "KEY_D,JOY1_BUTTON3", "Input", "", "");
+  config.Set<std::string>("InputVR4", "KEY_F,JOY1_BUTTON4", "Input", "", "");
+
+  // Single view change button (Dirt Devils, ECA, Harley-Davidson, Sega Rally 2)
+  config.Set<std::string>("InputViewChange", "KEY_A,JOY1_BUTTON1", "Input", "", "");
+
+  // Handbrake (Sega Rally 2)
+  config.Set<std::string>("InputHandBrake", "KEY_S,JOY1_BUTTON2", "Input", "", "");
+
+  // Harley-Davidson controls
+  config.Set<std::string>("InputRearBrake", "KEY_S,JOY1_BUTTON2", "Input", "", "");
+  config.Set<std::string>("InputMusicSelect", "KEY_D,JOY1_BUTTON3", "Input", "", "");
+
+  // Virtual On macros
+  config.Set<std::string>("InputTwinJoyTurnLeft", "KEY_Q,JOY1_RXAXIS_NEG", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyTurnRight", "KEY_W,JOY1_RXAXIS_POS", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyForward", "KEY_UP,JOY1_YAXIS_NEG", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyReverse", "KEY_DOWN,JOY1_YAXIS_POS", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyStrafeLeft", "KEY_LEFT,JOY1_XAXIS_NEG", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyStrafeRight", "KEY_RIGHT,JOY1_XAXIS_POS", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyJump", "KEY_E,JOY1_BUTTON1", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyCrouch", "KEY_R,JOY1_BUTTON2", "Input", "", "");
+
+  // Virtual On individual joystick mapping
+  config.Set<std::string>("InputTwinJoyLeft1", "NONE", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyLeft2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyRight1", "NONE", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyRight2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyUp1", "NONE", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyUp2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyDown1", "NONE", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyDown2", "NONE", "Input", "", "");
+
+  // Virtual On buttons
+  config.Set<std::string>("InputTwinJoyShot1", "KEY_A,JOY1_BUTTON5", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyShot2", "KEY_S,JOY1_BUTTON6", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyTurbo1", "KEY_Z,JOY1_BUTTON7", "Input", "", "");
+  config.Set<std::string>("InputTwinJoyTurbo2", "KEY_X,JOY1_BUTTON8", "Input", "", "");
+
+  // Analog joystick (Star Wars Trilogy)
+  config.Set<std::string>("InputAnalogJoyLeft", "KEY_LEFT", "Input", "", "");
+  config.Set<std::string>("InputAnalogJoyRight", "KEY_RIGHT", "Input", "", "");
+  config.Set<std::string>("InputAnalogJoyUp", "KEY_UP", "Input", "", "");
+  config.Set<std::string>("InputAnalogJoyDown", "KEY_DOWN", "Input", "", "");
+  config.Set<std::string>("InputAnalogJoyX", "JOY_XAXIS,MOUSE_XAXIS", "Input", "", "");
+  config.Set<std::string>("InputAnalogJoyY", "JOY_YAXIS,MOUSE_YAXIS", "Input", "", "");
+  config.Set<std::string>("InputAnalogJoyTrigger", "KEY_A,JOY_BUTTON1,MOUSE_LEFT_BUTTON", "Input", "", "");
+  config.Set<std::string>("InputAnalogJoyEvent", "KEY_S,JOY_BUTTON2,MOUSE_RIGHT_BUTTON", "Input", "", "");
+  config.Set<std::string>("InputAnalogJoyTrigger2", "KEY_D,JOY_BUTTON2", "Input", "", "");
+  config.Set<std::string>("InputAnalogJoyEvent2", "NONE", "Input", "", "");
+
+  // Light guns (Lost World)
+  config.Set<std::string>("InputGunLeft", "KEY_LEFT", "Input", "", "");
+  config.Set<std::string>("InputGunRight", "KEY_RIGHT", "Input", "", "");
+  config.Set<std::string>("InputGunUp", "KEY_UP", "Input", "", "");
+  config.Set<std::string>("InputGunDown", "KEY_DOWN", "Input", "", "");
+  config.Set<std::string>("InputGunX", "MOUSE_XAXIS,JOY1_XAXIS", "Input", "", "");
+  config.Set<std::string>("InputGunY", "MOUSE_YAXIS,JOY1_YAXIS", "Input", "", "");
+  config.Set<std::string>("InputTrigger", "KEY_A,JOY1_BUTTON1,MOUSE_LEFT_BUTTON", "Input", "", "");
+  config.Set<std::string>("InputOffscreen", "KEY_S,JOY1_BUTTON2,MOUSE_RIGHT_BUTTON", "Input", "", "");
+  config.Set<std::string>("InputAutoTrigger", "0", "Input", "", "");
+  config.Set<std::string>("InputGunLeft2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputGunRight2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputGunUp2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputGunDown2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputGunX2", "JOY2_XAXIS", "Input", "", "");
+  config.Set<std::string>("InputGunY2", "JOY2_YAXIS", "Input", "", "");
+  config.Set<std::string>("InputTrigger2", "JOY2_BUTTON1", "Input", "", "");
+  config.Set<std::string>("InputOffscreen2", "JOY2_BUTTON2", "Input", "", "");
+  config.Set<std::string>("InputAutoTrigger2", "0", "Input", "", "");
+
+  // Analog guns (Ocean Hunter, LA Machineguns)
+  config.Set<std::string>("InputAnalogGunLeft", "KEY_LEFT", "Input", "", "");
+  config.Set<std::string>("InputAnalogGunRight", "KEY_RIGHT", "Input", "", "");
+  config.Set<std::string>("InputAnalogGunUp", "KEY_UP", "Input", "", "");
+  config.Set<std::string>("InputAnalogGunDown", "KEY_DOWN", "Input", "", "");
+  config.Set<std::string>("InputAnalogGunX", "MOUSE_XAXIS,JOY1_XAXIS", "Input", "", "");
+  config.Set<std::string>("InputAnalogGunY", "MOUSE_YAXIS,JOY1_YAXIS", "Input", "", "");
+  config.Set<std::string>("InputAnalogTriggerLeft", "KEY_A,JOY1_BUTTON1,MOUSE_LEFT_BUTTON", "Input", "", "");
+  config.Set<std::string>("InputAnalogTriggerRight", "KEY_S,JOY1_BUTTON2,MOUSE_RIGHT_BUTTON", "Input", "", "");
+  config.Set<std::string>("InputAnalogGunLeft2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputAnalogGunRight2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputAnalogGunUp2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputAnalogGunDown2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputAnalogGunX2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputAnalogGunY2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputAnalogTriggerLeft2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputAnalogTriggerRight2", "NONE", "Input", "", "");
+
+  // Ski Champ controls
+  config.Set<std::string>("InputSkiLeft", "KEY_LEFT", "Input", "", "");
+  config.Set<std::string>("InputSkiRight", "KEY_RIGHT", "Input", "", "");
+  config.Set<std::string>("InputSkiUp", "KEY_UP", "Input", "", "");
+  config.Set<std::string>("InputSkiDown", "KEY_DOWN", "Input", "", "");
+  config.Set<std::string>("InputSkiX", "JOY1_XAXIS", "Input", "", "");
+  config.Set<std::string>("InputSkiY", "JOY1_YAXIS", "Input", "", "");
+  config.Set<std::string>("InputSkiPollLeft", "KEY_A,JOY1_BUTTON1", "Input", "", "");
+  config.Set<std::string>("InputSkiPollRight", "KEY_S,JOY1_BUTTON2", "Input", "", "");
+  config.Set<std::string>("InputSkiSelect1", "KEY_Q,JOY1_BUTTON3", "Input", "", "");
+  config.Set<std::string>("InputSkiSelect2", "KEY_W,JOY1_BUTTON4", "Input", "", "");
+  config.Set<std::string>("InputSkiSelect3", "KEY_E,JOY1_BUTTON5", "Input", "", "");
+
+  // Magical Truck Adventure controls
+  config.Set<std::string>("InputMagicalLeverUp1", "KEY_UP", "Input", "", "");
+  config.Set<std::string>("InputMagicalLeverDown1", "KEY_DOWN", "Input", "", "");
+  config.Set<std::string>("InputMagicalLeverUp2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputMagicalLeverDown2", "NONE", "Input", "", "");
+  config.Set<std::string>("InputMagicalLever1", "JOY1_YAXIS", "Input", "", "");
+  config.Set<std::string>("InputMagicalLever2", "JOY2_YAXIS", "Input", "", "");
+  config.Set<std::string>("InputMagicalPedal1", "KEY_A,JOY1_BUTTON1", "Input", "", "");
+  config.Set<std::string>("InputMagicalPedal2", "KEY_S,JOY2_BUTTON1", "Input", "", "");
+
+  // Sega Bass Fishing / Get Bass controls
+  config.Set<std::string>("InputFishingRodLeft", "KEY_LEFT", "Input", "", "");
+  config.Set<std::string>("InputFishingRodRight", "KEY_RIGHT", "Input", "", "");
+  config.Set<std::string>("InputFishingRodUp", "KEY_UP", "Input", "", "");
+  config.Set<std::string>("InputFishingRodDown", "KEY_DOWN", "Input", "", "");
+  config.Set<std::string>("InputFishingStickLeft", "KEY_A", "Input", "", "");
+  config.Set<std::string>("InputFishingStickRight", "KEY_D", "Input", "", "");
+  config.Set<std::string>("InputFishingStickUp", "KEY_W", "Input", "", "");
+  config.Set<std::string>("InputFishingStickDown", "KEY_S", "Input", "", "");
+  config.Set<std::string>("InputFishingRodX", "JOY1_XAXIS", "Input", "", "");
+  config.Set<std::string>("InputFishingRodY", "JOY1_YAXIS", "Input", "", "");
+  config.Set<std::string>("InputFishingStickX", "JOY1_RXAXIS", "Input", "", "");
+  config.Set<std::string>("InputFishingStickY", "JOY1_RYAXIS", "Input", "", "");
+  config.Set<std::string>("InputFishingReel", "KEY_SPACE,JOY1_ZAXIS_POS", "Input", "", "");
+  config.Set<std::string>("InputFishingCast", "KEY_Z,JOY1_BUTTON1", "Input", "", "");
+  config.Set<std::string>("InputFishingSelect", "KEY_X,JOY1_BUTTON2", "Input", "", "");
+  config.Set<std::string>("InputFishingTension", "KEY_T,JOY1_ZAXIS_NEG", "Input", "", "");
+
+
+
+  return config;
+}
+
+static void Title(void)
+{
+  puts("Supermodel: A Sega Model 3 Arcade Emulator (Version " SUPERMODEL_VERSION ")");
+  puts("Copyright 2003-2025 by The Supermodel Team");
+}
+
+static void Help(void)
+{
+  Util::Config::Node defaultConfig = DefaultConfig();
+  puts("Usage: Supermodel <romset> [options]");
+  puts("ROM set must be a valid ZIP file containing a single game.");
+  puts("");
+  puts("General Options:");
+  puts("  -?, -h, -help, --help   Print this help text");
+  puts("  -print-games            List supported games and quit");
+  printf("  -game-xml-file=<file>   ROM set definition file [Default: %s]\n", s_gameXMLFilePath.c_str());
+  printf("  -log-output=<outputs>   Log output destination(s) [Default: %s]\n", s_logFilePath.c_str());
+  puts("  -log-level=<level>      Logging threshold [Default: info]");
+  puts("");
+  puts("Core Options:");
+  puts("  -ppc-frequency=<mhz>    PowerPC frequency (default varies by stepping)");
+  puts("  -no-threads             Disable multi-threading entirely");
+  puts("  -gpu-multi-threaded     Run graphics rendering in separate thread [Default]");
+  puts("  -no-gpu-thread          Run graphics rendering in main thread");
+  puts("  -idle-skip              Skip PowerPC idle loops [Default]");
+  puts("  -no-idle-skip           Execute PowerPC idle loops in full");
+  puts("  -load-state=<file>      Load save state after starting");
+  puts("");
+  puts("Video Options:");
+  puts("  -res=<x>,<y>            Resolution [Default: 496,384]");
+  puts("  -ss=<n>                 Supersampling (range 1-8)");
+  puts("  -window-pos=<x>,<y>     Window position [Default: centered]");
+  puts("  -window                 Windowed mode [Default]");
+  puts("  -borderless             Windowed mode with no border");
+  puts("  -fullscreen             Full screen mode");
+  puts("  -wide-screen            Expand 3D field of view to screen width");
+  puts("  -wide-bg                When wide-screen mode is enabled, also expand the 2D");
+  puts("                          background layer to screen width");
+  puts("  -stretch                Fit viewport to resolution, ignoring aspect ratio");
+  puts("  -upscalemode=<n>        2D layer upscaling filter mode (range 0-3)");
+  puts("  -crtcolors=<n>          CRT color emulation (range 0-5)");
+  puts("  -no-throttle            Disable frame rate lock");
+  puts("  -vsync                  Lock to vertical refresh rate [Default]");
+  puts("  -no-vsync               Do not lock to vertical refresh rate");
+  puts("  -true-hz                Use true Model 3 refresh rate of 57.524 Hz");
+  puts("  -show-fps               Display frame rate in window title bar");
+  puts("  -crosshairs=<n>         Crosshairs configuration for gun games:");
+  puts("                          0=none [Default], 1=P1 only, 2=P2 only, 3=P1 & P2");
+  puts("  -crosshair-style=<s>    Crosshair style: vector or bmp. [Default: vector]");
+  puts("  -new3d                  New 3D engine by Ian Curtis [Default]");
+  puts("  -quad-rendering         Enable proper quad rendering");
+  puts("  -legacy3d               Legacy 3D engine (faster but less accurate)");
+  puts("  -multi-texture          Use 8 texture maps for decoding (legacy engine)");
+  puts("  -no-multi-texture       Decode to single texture (legacy engine) [Default]");
+  puts("  -no-white-flash         Disables white flash when games disable 3D rendering");
+  puts("  -vert-shader=<file>     Load Real3D vertex shader for 3D rendering");
+  puts("  -frag-shader=<file>     Load Real3D fragment shader for 3D rendering");
+  puts("  -print-gl-info          Print OpenGL driver information and quit");
+  puts("");
+  puts("Audio Options:");
+  puts("  -sound-volume=<vol>     Volume of SCSP-generated sound in %, applies only");
+  puts("                          when Digital Sound Board is present [Default: 100]");
+  puts("  -music-volume=<vol>     Digital Sound Board volume in % [Default: 100]");
+  puts("  -balance=<bal>          Relative front/rear balance in % [Default: 0]");
+  puts("  -channels=<c>           Number of sound channels to use on host [Default: 4]");
+  puts("  -flip-stereo            Swap left and right audio channels");
+  puts("  -no-sound               Disable sound board emulation (sound effects)");
+  puts("  -no-dsb                 Disable Digital Sound Board (MPEG music)");
+  puts("  -new-scsp               New SCSP engine based on MAME [Default]");
+  puts("  -legacy-scsp            Legacy SCSP engine by ElSemi");
+  puts("");
+#ifdef NET_BOARD
+  puts("Net Options:");
+  puts("  -no-net                 Disable net board [Default]");
+  puts("  -net                    Enable net board");
+  puts("  -simulate-netboard      Simulate the net board [Default]");
+  puts("  -emulate-netboard       Emulate the net board (requires -no-threads)");
+  puts("");
+#endif
+  puts("Input Options:");
+  puts("  -force-feedback         Enable force feedback (DirectInput, XInput)");
+  puts("  -config-inputs          Configure keyboards, mice, and game controllers");
+#ifdef SUPERMODEL_WIN32
+  printf("  -input-system=<s>       Input system [Default: %s]\n", defaultConfig["InputSystem"].ValueAs<std::string>().c_str());
+  printf("  -outputs=<s>            Outputs [Default: %s]\n", defaultConfig["Outputs"].ValueAs<std::string>().c_str());
+#endif
+  puts("  -print-inputs           Prints current input configuration");
+  puts("");
+  puts("Debug Options:");
+  puts("  -dump-textures          Write textures to bitmap image files on exit");
+#ifdef SUPERMODEL_DEBUGGER
+  puts("  -disable-debugger       Completely disable debugger functionality");
+  puts("  -enter-debugger         Enter debugger at start of emulation");
+#endif // SUPERMODEL_DEBUGGER
+#ifdef DEBUG
+  puts("  -gfx-state=<file>       Produce graphics analysis for save state (works only");
+  puts("                          with the legacy 3D engine and requires a");
+  puts("                          GraphicsAnalysis directory to exist)");
+#endif
+  puts("");
+}
+
+struct ParsedCommandLine
+{
+  Util::Config::Node config = Util::Config::Node("CommandLine");
+  std::vector<std::string> rom_files;
+  bool error = false;
+  bool print_help = false;
+  bool print_games = false;
+  bool print_gl_info = false;
+  bool config_inputs = false;
+  bool print_inputs = false;
+  bool disable_debugger = false;
+  bool enter_debugger = false;
+#ifdef DEBUG
+  std::string gfx_state;
+#endif
+
+  ParsedCommandLine()
+  {
+    // Logging is special: it is only parsed from the command line and
+    // therefore, defaults are needed early
+    config.Set("LogOutput", s_logFilePath.c_str());
+    config.Set("LogLevel", "info");
+  }
+};
+
+static ParsedCommandLine ParseCommandLine(int argc, char **argv)
+{
+  ParsedCommandLine cmd_line;
+  static const std::map<std::string, std::string> valued_options
+  { // -option=value
+    { "-game-xml-file",         "GameXMLFile"             },
+    { "-load-state",            "InitStateFile"           },
+    { "-ppc-frequency",         "PowerPCFrequency"        },
+    { "-crosshairs",            "Crosshairs"              },
+    { "-crosshair-style",       "CrosshairStyle"          },
+    { "-vert-shader",           "VertexShader"            },
+    { "-frag-shader",           "FragmentShader"          },
+    { "-sound-volume",          "SoundVolume"             },
+    { "-music-volume",          "MusicVolume"             },
+    { "-balance",               "Balance"                 },
+    { "-channels", 	            "NbSoundChannels"         },
+    { "-soundfreq",             "SoundFreq"               },
+    { "-input-system",          "InputSystem"             },
+    { "-outputs",               "Outputs"                 },
+    { "-log-output",            "LogOutput"               },
+    { "-log-level",             "LogLevel"                }
+  };
+  static const std::map<std::string, std::pair<std::string, bool>> bool_options
+  { // -option
+    { "-threads",             { "MultiThreaded",    true } },
+    { "-no-threads",          { "MultiThreaded",    false } },
+    { "-gpu-multi-threaded",  { "GPUMultiThreaded", true } },
+    { "-no-gpu-thread",       { "GPUMultiThreaded", false } },
+    { "-idle-skip",           { "IdleSkip",         true } },
+    { "-no-idle-skip",        { "IdleSkip",         false } },
+    { "-window",              { "FullScreen",       false } },
+    { "-fullscreen",          { "FullScreen",       true } },
+    { "-borderless",          { "BorderlessWindow", true } },
+    { "-no-wide-screen",      { "WideScreen",       false } },
+    { "-wide-screen",         { "WideScreen",       true } },
+    { "-stretch",             { "Stretch",          true } },
+    { "-no-stretch",          { "Stretch",          false } },
+    { "-wide-bg",             { "WideBackground",   true } },
+    { "-no-wide-bg",          { "WideBackground",   false } },
+    { "-no-multi-texture",    { "MultiTexture",     false } },
+    { "-multi-texture",       { "MultiTexture",     true } },
+    { "-throttle",            { "Throttle",         true } },
+    { "-no-throttle",         { "Throttle",         false } },
+    { "-vsync",               { "VSync",            true } },
+    { "-no-vsync",            { "VSync",            false } },
+    { "-show-fps",            { "ShowFrameRate",    true } },
+    { "-no-fps",              { "ShowFrameRate",    false } },
+    { "-new3d",               { "New3DEngine",      true } },
+    { "-quad-rendering",      { "QuadRendering",    true } },
+    { "-legacy3d",            { "New3DEngine",      false } },
+    { "-no-flip-stereo",      { "FlipStereo",       false } },
+    { "-flip-stereo",         { "FlipStereo",       true } },
+    { "-sound",               { "EmulateSound",     true } },
+    { "-no-sound",            { "EmulateSound",     false } },
+    { "-dsb",                 { "EmulateDSB",       true } },
+    { "-no-dsb",              { "EmulateDSB",       false } },
+    { "-legacy-scsp",         { "LegacySoundDSP",   true } },
+    { "-new-scsp",            { "LegacySoundDSP",   false } },
+    { "-no-white-flash",      { "NoWhiteFlash",     true } },
+    { "-white-flash",         { "NoWhiteFlash",     false } },
+#ifdef NET_BOARD
+    { "-net",                 { "Network",       true } },
+    { "-no-net",              { "Network",       false } },
+    { "-simulate-netboard",   { "SimulateNet",   true } },
+    { "-emulate-netboard",    { "SimulateNet",   false } },
+#endif
+    { "-no-force-feedback",   { "ForceFeedback",    false } },
+    { "-force-feedback",      { "ForceFeedback",    true } },
+    { "-dump-textures",       { "DumpTextures",     true } },
+  };
+  for (int i = 1; i < argc; i++)
+  {
+    std::string arg(argv[i]);
+    if (arg[0] == '-')
+    {
+      // First, check maps
+      size_t idx_equals = arg.find_first_of('=');
+      if (idx_equals != std::string::npos)
+      {
+        std::string option(arg.begin(), arg.begin() + idx_equals);
+        std::string value(arg.begin() + idx_equals + 1, arg.end());
+        if (value.empty())
+        {
+          ErrorLog("Argument to '%s' cannot be blank.", option.c_str());
+          cmd_line.error = true;
+          continue;
+        }
+        auto it = valued_options.find(option);
+        if (it != valued_options.end())
+        {
+          const std::string &config_key = it->second;
+          cmd_line.config.Set(config_key, value);
+          continue;
+        }
+      }
+      else
+      {
+        auto it = bool_options.find(arg);
+        if (it != bool_options.end())
+        {
+          const std::string &config_key = it->second.first;
+          bool value = it->second.second;
+          cmd_line.config.Set(config_key, value);
+          continue;
+        }
+        else if (valued_options.find(arg) != valued_options.end())
+        {
+          ErrorLog("'%s' requires an argument.", argv[i]);
+          cmd_line.error = true;
+          continue;
+        }
+      }
+      // Fell through -- handle special cases
+      if (arg == "-?" || arg == "-h" || arg == "-help" || arg == "--help")
+        cmd_line.print_help = true;
+      else if (arg == "-print-games")
+        cmd_line.print_games = true;
+      else if (arg == "-res" || arg.find("-res=") == 0)
+      {
+        std::vector<std::string> parts = Util::Format(arg).Split('=');
+        if (parts.size() != 2)
+        {ErrorLog("'-res' requires both a width and height (e.g., '-res=496,384').");
+          cmd_line.error = true;
+        }
+        else
+        {
+          unsigned  x, y;
+          if (2 == sscanf(&argv[i][4],"=%u,%u", &x, &y))
+          {
+            std::string xres = Util::Format() << x;
+            std::string yres = Util::Format() << y;
+            cmd_line.config.Set("XResolution", xres);
+            cmd_line.config.Set("YResolution", yres);
+          }
+          else
+          {
+            ErrorLog("'-res' requires both a width and height (e.g., '-res=496,384').");
+            cmd_line.error = true;
+          }
+        }
+      }
+      else if (arg == "-window-pos" || arg.find("-window-pos=") == 0)
+      {
+          std::vector<std::string> parts = Util::Format(arg).Split('=');
+          if (parts.size() != 2)
+          {
+              ErrorLog("'-window-pos' requires both an X and Y position (e.g., '-window-pos=10,0').");
+              cmd_line.error = true;
+          }
+          else
+          {
+              int xpos, ypos;
+              if (2 == sscanf(&argv[i][11], "=%d,%d", &xpos, &ypos))
+              {
+                  cmd_line.config.Set("WindowXPosition", xpos);
+                  cmd_line.config.Set("WindowYPosition", ypos);
+              }
+              else
+              {
+                  ErrorLog("'-window-pos' requires both an X and Y position (e.g., '-window-pos=10,0').");
+                  cmd_line.error = true;
+              }
+          }
+      }
+      else if (arg == "-ss" || arg.find("-ss=") == 0) {
+
+          std::vector<std::string> parts = Util::Format(arg).Split('=');
+
+          if (parts.size() != 2)
+          {
+              ErrorLog("'-ss' requires an integer argument (e.g., '-ss=2').");
+              cmd_line.error = true;
+          }
+          else {
+
+              try {
+                  int val = std::stoi(parts[1]);
+                  val = std::clamp(val, 1, 8);
+
+                  cmd_line.config.Set("Supersampling", val);
+              }
+              catch (...) {
+                  ErrorLog("'-ss' requires an integer argument (e.g., '-ss=2').");
+                  cmd_line.error = true;
+              }
+          }
+      }
+      else if (arg == "-crtcolors" || arg.find("-crtcolors=") == 0) {
+
+          std::vector<std::string> parts = Util::Format(arg).Split('=');
+
+          if (parts.size() != 2)
+          {
+              ErrorLog("'-crtcolors' requires an integer argument (e.g., '-crtcolors=1').");
+              cmd_line.error = true;
+          }
+          else {
+
+              try {
+                  int val = std::stoi(parts[1]);
+                  val = std::clamp(val, 0, 5);
+
+                  cmd_line.config.Set("CRTcolors", val);
+              }
+              catch (...) {
+                  ErrorLog("'-crtcolors' requires an integer argument (e.g., '-crtcolors=1').");
+                  cmd_line.error = true;
+              }
+          }
+      }
+      else if (arg == "-upscalemode" || arg.find("-upscalemode=") == 0) {
+
+          std::vector<std::string> parts = Util::Format(arg).Split('=');
+
+          if (parts.size() != 2)
+          {
+              ErrorLog("'-upscalemode' requires an integer argument (e.g., '-upscalemode=1').");
+              cmd_line.error = true;
+          }
+          else {
+
+              try {
+                  int val = std::stoi(parts[1]);
+                  val = std::clamp(val, 0, 3);
+
+                  cmd_line.config.Set("UpscaleMode", val);
+              }
+              catch (...) {
+                  ErrorLog("'-upscalemode' requires an integer argument (e.g., '-upscalemode=1').");
+                  cmd_line.error = true;
+              }
+          }
+      }
+      else if (arg == "-true-hz")
+        cmd_line.config.Set("RefreshRate", 57.524f);
+      else if (arg == "-print-gl-info")
+        cmd_line.print_gl_info = true;
+      else if (arg == "-config-inputs")
+        cmd_line.config_inputs = true;
+      else if (arg == "-print-inputs")
+        cmd_line.print_inputs = true;
+#ifdef SUPERMODEL_DEBUGGER
+      else if (arg == "-disable-debugger")
+        cmd_line.disable_debugger = true;
+      else if (arg == "-enter-debugger")
+        cmd_line.enter_debugger = true;
+#endif
+#ifdef DEBUG
+      else if (arg == "-gfx-state" || arg.find("-gfx-state=") == 0)
+      {
+        std::vector<std::string> parts = Util::Format(arg).Split('=');
+        if (parts.size() != 2)
+        {
+          ErrorLog("'-gfx-state' requires a file name.");
+          cmd_line.error = true;
+        }
+        else
+          cmd_line.gfx_state = parts[1];
+      }
+#endif
+      else
+      {
+        ErrorLog("Ignoring unrecognized option: %s", argv[i]);
+        cmd_line.error = true;
+      }
+    }
+    else
+      cmd_line.rom_files.emplace_back(arg);
+  }
+  return cmd_line;
+}
+
+/*
+ * main(argc, argv):
+ *
+ * Program entry point.
+ */
+#ifdef __SWITCH2__
+// Why a game could not be loaded, for the player
+static std::string LoadProblem(const std::string &zip, const std::string &problem)
+{
+  if (!problem.empty())
+    return problem;
+  return Util::Format() << zip << " could not be opened, or it does not have all the files of a game that is supported.\n\n"
+    "Log/Supermodel.log on the SD card lists what is missing.";
+}
+
+// What a game leaves switched on and bound would show in the next picture. The
+// front end and the renderers expect a context as good as new.
+static void PlainGL()
+{
+  glFinish();
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glDrawBuffer(GL_BACK);
+  glReadBuffer(GL_BACK);
+  glUseProgram(0);
+  glBindVertexArray(0);
+  glBindBuffer(GL_ARRAY_BUFFER, 0);
+  glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+  glBindBuffer(GL_UNIFORM_BUFFER, 0);
+  glBindBuffer(GL_TEXTURE_BUFFER, 0);
+  GLint units = 0;
+  glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
+  for (GLint unit = std::min(units, 32) - 1; unit >= 0; unit--)
+  {
+    glActiveTexture(GL_TEXTURE0 + unit);
+    for (GLenum target : { GL_TEXTURE_2D, GL_TEXTURE_2D_ARRAY, GL_TEXTURE_RECTANGLE, GL_TEXTURE_BUFFER, GL_TEXTURE_2D_MULTISAMPLE })
+      glBindTexture(target, 0);
+    glBindSampler(unit, 0);
+  }
+  for (GLenum what : { GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_SCISSOR_TEST, GL_POLYGON_OFFSET_FILL, GL_FRAMEBUFFER_SRGB, GL_COLOR_LOGIC_OP, GL_DEPTH_CLAMP, GL_SAMPLE_SHADING })
+    glDisable(what);
+  for (GLenum plane = 0; plane < 6; plane++)
+    glDisable(GL_CLIP_DISTANCE0 + plane);
+  glEnable(GL_DITHER);
+  glEnable(GL_MULTISAMPLE);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glDepthMask(GL_TRUE);
+  glStencilMask(0xFFFFFFFF);
+  glStencilFunc(GL_ALWAYS, 0, 0xFFFFFFFF);
+  glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+  glDepthFunc(GL_LESS);
+  glDepthRange(0.0, 1.0);
+  glBlendFunc(GL_ONE, GL_ZERO);
+  glBlendEquation(GL_FUNC_ADD);
+  glBlendColor(0.0f, 0.0f, 0.0f, 0.0f);
+  glCullFace(GL_BACK);
+  glFrontFace(GL_CCW);
+  glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+  glPolygonOffset(0.0f, 0.0f);
+  glLineWidth(1.0f);
+  glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+  glClearDepth(1.0);
+  glClearStencil(0);
+  for (GLenum store : { GL_PACK_ROW_LENGTH, GL_PACK_SKIP_PIXELS, GL_PACK_SKIP_ROWS, GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_PIXELS, GL_UNPACK_SKIP_ROWS })
+    glPixelStorei(store, 0);
+  glPixelStorei(GL_PACK_ALIGNMENT, 4);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  while (glGetError() != GL_NO_ERROR)
+    ;
+}
+
+// How many of the names of OpenGL are taken: that must not grow from game to game
+static std::string NamesInUse()
+{
+  GLuint texture = 0, buffer = 0, frame = 0, array = 0;
+  const GLuint program = glCreateProgram();
+  glDeleteProgram(program);
+  glGenTextures(1, &texture);
+  glGenBuffers(1, &buffer);
+  glGenFramebuffers(1, &frame);
+  glGenVertexArrays(1, &array);
+  char text[128];
+  snprintf(text, sizeof(text), "%u textures, %u buffers, %u frame buffers, %u vertex arrays, %u shaders", texture - 1, buffer - 1, frame - 1, array - 1, program - 1);
+  glDeleteTextures(1, &texture);
+  glDeleteBuffers(1, &buffer);
+  glDeleteFramebuffers(1, &frame);
+  glDeleteVertexArrays(1, &array);
+  return text;
+}
+
+/*
+ * Back to the game list with this window: the program starts anew by itself
+ * (StartAnew.h). False if that cannot be; then nothing has changed.
+ */
+static bool KeepWindow(SDL_Window *window, void *context)
+{
+  if (!window || !context || !StartAnew::Possible() || SDL_GL_GetCurrentContext() != context)
+    return false;
+  SwitchProfile::GpuForget();
+  PlainGL();
+  // As the front end had it. Every step can make a new surface.
+  SDL_SetWindowFullscreen(window, 0);
+  SwitchRebindGL("leaving full screen");
+  SDL_SetWindowSize(window, 1280, 720);
+  SwitchRebindGL("resizing the window");
+  glViewport(0, 0, 1280, 720);
+  glScissor(0, 0, 1280, 720);
+  for (int i = 0; i < 2; i++)
+  {
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    SDL_GL_SwapWindow(window);
+  }
+  // All of SDL but the window. The front end starts it again.
+  for (Uint32 part : { SDL_INIT_AUDIO, SDL_INIT_HAPTIC, SDL_INIT_GAMECONTROLLER, SDL_INIT_JOYSTICK, SDL_INIT_SENSOR, SDL_INIT_TIMER })
+  {
+    for (int times = 0; SDL_WasInit(part) && times < 32; times++)
+      SDL_QuitSubSystem(part);
+  }
+  SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+  InfoLog("Left in OpenGL: %s", NamesInUse().c_str());
+  StartAnew::Ask(window, context);
+  InfoLog("Returning to the game list.");
+  return true;
+}
+
+// After a problem before the emulator's own window: back to the game list, with
+// a message over it
+static void BackToGameList(const std::string &message)
+{
+  Notice::Leave(message);
+  RunState::Step(RunState::Stage::Failed, message);
+  ControlsScreen::Close();
+  void *guiContext = nullptr;
+  SDL_Window *const guiWindow = TakeGuiWindow(&guiContext);
+  s_window = guiWindow;                   // for SwitchRebindGL()
+  s_glContext = static_cast<SDL_GLContext>(guiContext);
+  if (KeepWindow(guiWindow, guiContext))
+    return;
+  if (guiWindow)
+  {
+    SDL_GL_DeleteContext(static_cast<SDL_GLContext>(guiContext));
+    SDL_DestroyWindow(guiWindow);
+  }
+  SDL_Quit();
+  if (SwitchRelaunchToMenu())
+    InfoLog("Returning to the game list.");
+}
+#endif
+
+#ifdef __SWITCH2__
+int ProgramMain(int argc, char **argv)    // from main(), once for each time the game list comes up
+#else
+int main(int argc, char **argv)
+#endif
+{
+#ifdef __SWITCH__
+  // SD card folders, working directory and bundled config (before anything
+  // reads Supermodel.ini); undone on every return path below.
+  SwitchPlatformInit(argc > 0 ? argv[0] : nullptr);
+  // Supermodel.log is closed here, too: the system does not open a file twice for
+  // writing, so the next game could not write to it
+  struct SwitchShutdownGuard { ~SwitchShutdownGuard() { SwitchPlatformShutdown(); SetLogger(nullptr); } } switchShutdownGuard;
+#endif
+  Title();
+  WriteDefaultConfigurationFileIfNotPresent();
+
+  bool loadGUI = false;
+  if (argc <= 1)
+  {
+    //Help();
+    loadGUI = true;
+  }
+
+  // Before command line is parsed, console logging only
+  SetLogger(std::make_shared<CConsoleErrorLogger>());
+
+  // Load config and parse command line
+  auto cmd_line = ParseCommandLine(argc, argv);
+  if (cmd_line.error)
+  {
+    return 1;
+  }
+
+  if (loadGUI) {
+      Util::Config::Node fConfig1("Global");
+      Util::Config::Node fConfig2("Global");
+
+      // load up what settings we have so far
+      // per game settings are not supported atm but we can look at this later
+      Util::Config::FromINIFile(&fConfig1, s_configFilePath);
+      Util::Config::MergeINISections(&fConfig2, DefaultConfig(), fConfig1); // apply .ini file's global section over defaults
+
+#ifdef __SWITCH2__
+      UpdateOldSettings(fConfig1, &fConfig2);     // saved with the rest when the GUI closes
+#endif
+#ifdef __SWITCH2__
+      RunState::Step(RunState::Stage::GameList, "showing the game list");
+#endif
+      cmd_line.rom_files = RunGUI(s_configFilePath, fConfig2);
+
+      if (cmd_line.rom_files.empty()) {
+#ifdef __SWITCH2__
+          // The new version, if the player wants to go on with it
+          if (GuiWantsRestart() && !SwitchRelaunchToMenu())
+              fprintf(stderr, "Update: start " SWITCH_APP_NAME " again by hand (no homebrew loader)\n");
+#endif
+          return 0;
+      }
+  }
+
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+  // Keep the logs of the three previous runs (Supermodel.log -> Supermodel.1.log
+  // -> .2 -> .3), so testing several settings in a row loses nothing.
+  {
+    const std::string base = s_logFilePath;
+    const size_t ext = base.rfind(".log");
+    if (ext != std::string::npos)
+    {
+      auto name = [&](int i) { return i == 0 ? base : base.substr(0, ext) + "." + std::to_string(i) + ".log"; };
+      std::remove(name(3).c_str());
+      for (int i = 2; i >= 0; i--)
+        std::rename(name(i).c_str(), name(i + 1).c_str());
+    }
+  }
+#endif
+
+#ifdef __SWITCH2__
+  // Before the logger has the file: the system does not open one twice for writing
+  LogFiles::Begin(LogFiles::kGames, LogFiles::Heading(cmd_line.rom_files.empty() ? "no game" : *cmd_line.rom_files.begin()));
+#endif
+
+  // Create logger as specified by command line
+  auto logger = CreateLogger(cmd_line.config);
+  if (!logger)
+  {
+    ErrorLog("Unable to initialize logging system.");
+    return 1;
+  }
+  SetLogger(logger);
+  InfoLog("Supermodel Version " SUPERMODEL_VERSION);
+  InfoLog("Started as:");
+  for (int i = 0; i < argc; i++)
+    InfoLog("  argv[%d] = %s", i, argv[i]);
+
+  // Finish processing command line
+  if (cmd_line.print_help)
+  {
+    Help();
+    return 0;
+  }
+  if (cmd_line.print_gl_info)
+  {
+    // We must exit after this because CreateGLScreen() is used
+    PrintGLInfo(true, false, false);
+    return 0;
+  }
+
+#ifdef DEBUG
+  s_gfxStatePath.assign(cmd_line.gfx_state);
+#endif
+  bool print_games = cmd_line.print_games;
+  bool rom_specified = !cmd_line.rom_files.empty();
+#ifdef __SWITCH2__
+  auto step = [](const char *what) { RunState::Step(RunState::Stage::Starting, what); };
+  if (rom_specified)
+    RunState::Step(RunState::Stage::Starting, "reading " + *cmd_line.rom_files.begin());
+#endif
+  if (!rom_specified && !print_games && !cmd_line.config_inputs && !cmd_line.print_inputs)
+  {
+    ErrorLog("No ROM file specified.");
+    return 0;
+  }
+
+  // Load game and resolve run-time config
+  Game game;
+  ROMSet rom_set;
+  
+  Util::Config::Node fileConfig("Global");
+  {
+    Util::Config::Node fileConfigWithDefaults("Global");
+    Util::Config::Node config3("Global");
+    Util::Config::Node config4("Global");
+    Util::Config::FromINIFile(&fileConfig, s_configFilePath);
+    Util::Config::MergeINISections(&fileConfigWithDefaults, DefaultConfig(), fileConfig); // apply .ini file's global section over defaults
+    Util::Config::MergeINISections(&config3, fileConfigWithDefaults, cmd_line.config);    // apply command line overrides
+    if (rom_specified || print_games)
+    {
+      std::string xml_file = config3["GameXMLFile"].ValueAs<std::string>();
+      GameLoader loader(xml_file);
+      if (print_games)
+      {
+        PrintGameList(xml_file, loader.GetGames());
+        return 0;
+      }
+#ifdef __SWITCH2__
+      // This is most of the wait: meanwhile the screen shows the controls
+      bool failed = false;
+      ControlsScreen::During([&] {
+        failed = loader.Load(&game, &rom_set, *cmd_line.rom_files.begin());
+        if (!failed)
+          SideArt::Find(config3, game, loader.GetGames());
+      });
+      if (failed)
+#else
+      if (loader.Load(&game, &rom_set, *cmd_line.rom_files.begin()))
+#endif
+      {
+#ifdef __SWITCH2__
+        if (loadGUI)
+          BackToGameList(LoadProblem(*cmd_line.rom_files.begin(), loader.GetProblem()));
+#endif
+        return 1;
+      }
+#ifdef __SWITCH2__
+      GamePresets::Apply(config3, game, SwitchDisplay::Docked());       // under what the player wrote for this very game
+#endif
+      Util::Config::MergeINISections(&config4, config3, fileConfig[game.name]);   // apply game-specific config
+    }
+    else
+      config4 = config3;
+    Util::Config::MergeINISections(&s_runtime_config, config4, cmd_line.config);  // apply command line overrides once more
+  }
+  LogConfig(s_runtime_config);
+#ifdef __SWITCH2__
+  if (rom_specified)
+    InfoLog("%s", GamePresets::Describe(s_runtime_config).c_str());
+#endif
+
+#if defined(__SWITCH2__) && defined(HAVE_PPC_JIT)
+  // The recompiler's code memory now, while nothing else of a game runs, and
+  // not in the middle of the first frame
+  if (rom_specified && s_runtime_config["PowerPCJit"].ValueAsDefault<bool>(true))
+  {
+    step("getting code memory from kaiHEN");
+    ppc_set_jit_enabled(true);
+    ppc_prepare_jit();
+    if (GameShare::Wanted(s_runtime_config, game))
+    {
+      step("getting code memory for the second cabinet");
+      GameShare::Prepare();
+    }
+  }
+#endif
+
+  // Initialize SDL (individual subsystems get initialized later)
+  if (SDL_Init(0) != 0)
+  {
+    ErrorLog("Unable to initialize SDL: %s\n", SDL_GetError());
+    return 1;
+  }
+
+  // Flag as DPI-aware, otherwise the window content might be scaled by some graphics drivers
+  SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "system");
+
+  // Begin initializing various subsystems...
+  int exitCode = 0;
+  IEmulator *Model3 = nullptr;
+  std::shared_ptr<CInputSystem> InputSystem;
+  CInputs *Inputs = nullptr;
+  COutputs *Outputs = nullptr;
+#ifdef SUPERMODEL_DEBUGGER
+  std::shared_ptr<Debugger::CSupermodelDebugger> Debugger;
+#endif // SUPERMODEL_DEBUGGER
+  std::string selectedInputSystem = s_runtime_config["InputSystem"].ValueAs<std::string>();
+
+  ReadPictureSettings();
+
+#ifdef __SWITCH2__
+  step("setting up the window");
+  if (!s_runtime_config["New3DEngine"].ValueAs<bool>())
+    ControlsScreen::Close();            // that one gets an OpenGL context of its own
+#endif
+  // Create a window
+  xRes = 496;
+  yRes = 384;
+  if (Result::OKAY != CreateGLScreen(s_runtime_config["New3DEngine"].ValueAs<bool>(), s_runtime_config["QuadRendering"].ValueAs<bool>(),"Supermodel", false, &xOffset, &yOffset, &xRes, &yRes, &totalXRes, &totalYRes, false, false))
+  {
+    exitCode = 1;
+    goto Exit;
+  }
+
+  // Create Crosshair
+  s_crosshair = new CCrosshair(s_runtime_config);
+  if (s_crosshair->Init() != Result::OKAY)
+  {
+      ErrorLog("Unable to load bitmap crosshair texture\n");
+      exitCode = 1;
+      goto Exit;
+  }
+
+  // Create Model 3 emulator
+#ifdef __SWITCH2__
+  step("creating the emulator and its recompiler");
+#endif
+#ifdef DEBUG
+  Model3 = s_gfxStatePath.empty() ? static_cast<IEmulator *>(new CModel3(s_runtime_config)) : static_cast<IEmulator *>(new CModel3GraphicsState(s_runtime_config, s_gfxStatePath));
+#else
+  Model3 = new CModel3(s_runtime_config);
+#endif
+
+  // Create input system
+  if (selectedInputSystem == "sdl")
+    InputSystem = std::shared_ptr<CInputSystem>(new CSDLInputSystem(s_runtime_config, false));
+  else if (selectedInputSystem == "sdlgamepad")
+    InputSystem = std::shared_ptr<CInputSystem>(new CSDLInputSystem(s_runtime_config, true));
+#ifdef SUPERMODEL_WIN32
+  else if (selectedInputSystem == "dinput")
+    InputSystem = std::shared_ptr<CInputSystem>(new CDirectInputSystem(s_runtime_config, s_window, false, false));
+  else if (selectedInputSystem == "xinput")
+    InputSystem = std::shared_ptr<CInputSystem>(new CDirectInputSystem(s_runtime_config, s_window, false, true));
+  else if (selectedInputSystem == "rawinput")
+    InputSystem = std::shared_ptr<CInputSystem>(new CDirectInputSystem(s_runtime_config, s_window, true, false));
+#endif // SUPERMODEL_WIN32
+  else
+  {
+    ErrorLog("Unknown input system: %s\n", selectedInputSystem.c_str());
+    exitCode = 1;
+    goto Exit;
+  }
+
+#ifdef __SWITCH2__
+  // Who plays with what. SDL starts after it, so it knows the controllers.
+  if (rom_specified && s_runtime_config["AskControllers"].ValueAsDefault<bool>(true))
+  {
+    CSDLInputSystem::StopJoysticks();
+    step("showing the controller screen");
+    ControllerScreen::Show(ControllerScreen::PlayersOf(game), true);
+  }
+  if (rom_specified && GameShare::Wanted(s_runtime_config, game))
+  {
+    step("asking for the second console of GameShare");
+    bool running = true;
+    const bool two = GameShare::Invite(s_window, s_runtime_config, game, running);
+    s_runtime_config.Set("Network", two);
+    if (!running)
+      goto Exit;
+    if (two)
+    {
+      GameShare::SmallPicture(s_runtime_config, true);
+      ReadPictureSettings();
+    }
+  }
+  ControlsScreen::Frame();
+#endif
+
+#ifdef __SWITCH2__
+  step("setting up the controls");
+#endif
+  // Create inputs from input system (configuring them if required)
+  Inputs = new CInputs(InputSystem);
+  if (!Inputs->Initialize())
+  {
+    ErrorLog("Unable to initalize inputs.\n");
+    exitCode = 1;
+    goto Exit;
+  }
+
+  // NOTE: fileConfig is passed so that the global section is used for input settings
+  // and because this function may write out a new config file, which must preserve
+  // all sections. We don't want to pollute the output with built-in defaults.
+  if (ConfigureInputs(Inputs, &fileConfig, &s_runtime_config, game, cmd_line.config_inputs) != Result::OKAY)
+  {
+    exitCode = 1;
+    goto Exit;
+  }
+
+  if (cmd_line.print_inputs)
+  {
+    Inputs->PrintInputs(NULL);
+    InputSystem->PrintSettings();
+  }
+
+  if (!rom_specified)
+    goto Exit;
+
+  // Create outputs
+#ifdef SUPERMODEL_WIN32
+  {
+    std::string outputs = s_runtime_config["Outputs"].ValueAs<std::string>();
+    if (outputs == "none")
+      Outputs = NULL;
+    else if (outputs == "win")
+      Outputs = new CWinOutputs();
+    else
+    {
+      ErrorLog("Unknown outputs: %s\n", outputs.c_str());
+      exitCode = 1;
+      goto Exit;
+    }
+  }
+#endif // SUPERMODEL_WIN32
+
+  // Initialize outputs
+  if (Outputs != NULL && !Outputs->Initialize())
+  {
+    ErrorLog("Unable to initialize outputs.\n");
+    exitCode = 1;
+    goto Exit;
+  }
+
+#ifdef SUPERMODEL_DEBUGGER
+  // Create Supermodel debugger unless debugging is disabled
+  if (!cmd_line.disable_debugger)
+  {
+    Debugger = std::make_shared<Debugger::CSupermodelDebugger>(dynamic_cast<CModel3 *>(Model3), Inputs, logger);
+    // If -enter-debugger option was set force debugger to break straightaway
+    if (cmd_line.enter_debugger)
+      Debugger->ForceBreak(true);
+  }
+  // Fire up Supermodel with debugger
+  exitCode = Supermodel(game, &rom_set, Model3, Inputs, Outputs, Debugger);
+#else
+  // Fire up Supermodel
+#ifdef HAVE_PPC_JIT
+  ppc_set_jit_enabled(s_runtime_config["PowerPCJit"].ValueAsDefault<bool>(true));
+  InfoLog("PowerPC recompiler: %s", s_runtime_config["PowerPCJit"].ValueAsDefault<bool>(true) ? "on" : "off (interpreter)");
+  ppc_set_jit_native_fp(s_runtime_config["JitNativeFP"].ValueAsDefault<bool>(true));
+  InfoLog("Recompiler floating point: %s", s_runtime_config["JitNativeFP"].ValueAsDefault<bool>(true) ? "native" : "interpreter");
+  ppc_set_jit_inline_dec(s_runtime_config["JitInlineDEC"].ValueAsDefault<bool>(true));
+  ppc_set_jit_chain_indirect(s_runtime_config["JitChainIndirect"].ValueAsDefault<bool>(true));
+#ifdef __SWITCH__
+  SwitchProfile::logCpuWait = s_runtime_config["LogCpuWait"].ValueAsDefault<bool>(false);
+#endif
+  if (!s_runtime_config["JitChainIndirect"].ValueAsDefault<bool>(true))
+    InfoLog("Recompiler: blr/bctr return to the dispatcher (JitChainIndirect = 0)");
+  {
+    // JitInterpret = "int,cmp,branch,load,store,fpmem,fp,op31" (or "all"):
+    // instruction groups left to the interpreter, to find a translation bug.
+    const std::string list = s_runtime_config["JitInterpret"].ValueAsDefault<std::string>("");
+    static const struct { const char *name; UINT32 bit; } groups[] = {
+      { "int", 1 }, { "cmp", 2 }, { "branch", 4 }, { "load", 8 }, { "store", 16 },
+      { "fpmem", 32 }, { "fp", 64 }, { "op31", 128 }, { "all", 255 } };
+    UINT32 mask = 0;
+    for (const auto &g : groups)
+      if (list.find(g.name) != std::string::npos)
+        mask |= g.bit;
+    ppc_set_jit_interpret(mask);
+    if (mask)
+      InfoLog("Recompiler: instruction groups left to the interpreter: %s (mask %02X)", list.c_str(), mask);
+  }
+  InfoLog("Recompiler decrementer reads: %s", s_runtime_config["JitInlineDEC"].ValueAsDefault<bool>(true) ? "inline" : "interpreter");
+#ifdef __SWITCH__
+  InfoLog("Swap interval: %d (VSync = %d)", SDL_GL_GetSwapInterval(), SwapInterval());
+#endif
+#endif
+  exitCode = Supermodel(game, &rom_set, Model3, Inputs, Outputs);
+#endif // SUPERMODEL_DEBUGGER
+  InfoLog("Deleting emulator...");
+  delete Model3;
+#if defined(__SWITCH__) && defined(HAVE_PPC_JIT)
+  // Emulator threads are gone: release the JIT code memory now (also done at
+  // exit as a fallback) so the homebrew loader gets its heap back.
+  InfoLog("Releasing JIT code memory...");
+  switch_jit_close();
+#endif
+
+Exit:
+#ifdef __SWITCH2__
+  GameShare::Stop();
+#endif
+  InfoLog("Closing inputs and window...");
+  delete Inputs;
+  delete Outputs;
+#ifdef __SWITCH2__
+  SideArt::Stop();
+#endif
+  delete s_crosshair;
+#ifdef __SWITCH2__
+  // Back to the game list: the window stays, and so does the graphics driver
+  if (s_exitToGameList && loadGUI && !exitCode && s_window && s_runtime_config["New3DEngine"].ValueAs<bool>())
+  {
+    ControlsScreen::Close();              // it uses that context
+    if (KeepWindow(s_window, s_glContext))
+      return 0;
+  }
+#endif
+  DestroyGLScreen();
+  SDL_Quit();
+
+  if (exitCode)
+    InfoLog("Program terminated due to an error.");
+  else
+    InfoLog("Program terminated normally.");
+
+#ifdef __SWITCH__
+  // The process exits normally (saving NVRAM, closing everything) and the
+  // homebrew loader starts the .nro again, which opens the game list. Doing it
+  // in-process would mean resetting every emulator global by hand. (On Switch 2
+  // the linker helps with that, see KeepWindow().)
+#ifdef __SWITCH2__
+  if (exitCode && loadGUI)
+  {
+    Notice::Leave("Something went wrong while the game was starting. Log/Supermodel.log on the SD card says what.");
+    RunState::Step(RunState::Stage::Failed, "something in it reported an error");
+    s_exitToGameList = true;
+  }
+#endif
+  if (s_exitToGameList && loadGUI)
+  {
+    if (SwitchRelaunchToMenu())
+    {
+#ifdef __SWITCH2__
+      Handover::ToGameList();
+#endif
+      InfoLog("Returning to the game list.");
+    }
+    else
+      InfoLog("Cannot return to the game list (no homebrew loader); exiting.");
+  }
+#endif
+
+  return exitCode;
+}
