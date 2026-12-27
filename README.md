@@ -12,7 +12,7 @@ Curtis and contributors) and **[SuperModel NX](https://github.com/toniisound/sup
 
 <p align="center"><img src="Docs/media/gameplay.gif" width="720" alt="Scud Race, Star Wars Trilogy Arcade and The Lost World running on a Switch 2"></p>
 <p align="center"><sub>Scud Race, Star Wars Trilogy Arcade and The Lost World, recorded on a Switch 2.
-<a href="https://github.com/porkchopkilla/Model3-NX2/releases/download/v1.0.0/Model3NX2_gameplay.mp4">Watch the whole video</a></sub></p>
+<a href="Docs/media/gameplay.mp4">Watch the whole video</a></sub></p>
 
 > [!IMPORTANT]
 > No games are included. Bring your own ROMs, and only use copies of games you own.
