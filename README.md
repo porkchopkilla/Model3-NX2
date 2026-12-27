@@ -206,6 +206,7 @@ made the emulator and brought it to the Switch.
 - **[Thorhax](https://github.com/Thorhax)**: improvements to SuperModel NX (sound, smoother rendering, render scale).
 - **Libretro-Supermodel** by [libretro](https://github.com/libretro/Libretro-Supermodel) and
   [sgiannop](https://github.com/sgiannop/Libretro-Supermodel): the base of the ARM64 recompiler and of the cabinet setup.
+- **Claude** (Anthropic): coding collaborator on Model3NX2.
 - **[ouncebrew](https://github.com/ouncebrew)**: libounce, OunceVK (Mesa's NVK and Zink) and libkaihen.
 - **[PPSSPP for Switch 2](https://github.com/XITRIX/ppsspp-nx2)** by XITRIX: showed how two copies of an emulator can share
   one GameShare session.
