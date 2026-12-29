@@ -45,7 +45,7 @@ Covers go in `Covers/` and bezels in `Bezels/`, named like the ROM. A bezel set 
 
 ## Compatibility
 
-35 of 60 games tested on a real Switch 2 so far, all at full speed. 17 of them also work linked over GameShare.
+38 of 60 games tested on a real Switch 2 so far, all at full speed. 17 of them also work linked over GameShare.
 
 **[See the full list](COMPATIBILITY.md)**
 

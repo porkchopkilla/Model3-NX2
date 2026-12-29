@@ -43,7 +43,7 @@ Other versions of a game need the zip of the main version too.
 
 ## Model 2
 
-17 of 36 tested.
+20 of 36 tested.
 
 | Game | ROM | Status | GameShare |
 | --- | --- | --- | --- |
@@ -71,13 +71,13 @@ Other versions of a game need the zip of the main version too.
 | Sega Ski Super G | `skisuprg` | Not tested | – |
 | Sega Touring Car Championship | `stcc` | Not tested | Not tested |
 | Sega Water Ski | `segawski` | Full speed | – |
-| Sky Target | `skytargt` | Not tested | – |
+| Sky Target | `skytargt` | Full speed | – |
 | Sonic Championship | `schamp` | Full speed | – |
-| Super GT 24h | `sgt24h` | Not tested | Not tested |
+| Super GT 24h | `sgt24h` | Full speed | Not tested |
 | The House of the Dead | `hotd` | Full speed | – |
 | Top Skater | `topskatr` | Not tested | – |
 | Virtua Cop | `vcop` | Full speed | – |
-| Virtua Cop 2 | `vcop2` | Not tested | – |
+| Virtua Cop 2 | `vcop2` | Full speed | – |
 | Virtua Fighter 2 | `vf2` | Not tested | – |
 | Virtua Striker | `vstriker` | Not tested | – |
 | Virtual-On | `von` | Full speed | Not tested |
