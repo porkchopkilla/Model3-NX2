@@ -337,6 +337,15 @@ void CSoundBoard::WriteMIDIPort(UINT8 data)
 		DSB->SendCommand(data);
 }
 
+void CSoundBoard::SetMIDIOutCallback(std::function<void(UINT8)> callback)
+{
+	m_midiOutCallback = std::move(callback);
+	if (m_midiOutCallback)
+		SCSP_SetMidiOutCallback([](void *context, UINT8 data) { static_cast<CSoundBoard *>(context)->m_midiOutCallback(data); }, this);
+	else
+		SCSP_SetMidiOutCallback(nullptr, nullptr);
+}
+
 #ifdef SUPERMODEL_LOG_AUDIO
 static INT16 ClampINT16(float x)
 {
@@ -357,7 +366,7 @@ bool CSoundBoard::RunFrame(void)
 	if (m_config["EmulateSound"].ValueAs<bool>())
 	{
 		M68KSetContext(&M68K);
-		SCSP_Update();
+		SCSP_Update(NUM_SAMPLES_PER_FRAME);
 		M68KGetContext(&M68K);
 	}
 	else
@@ -567,6 +576,8 @@ CSoundBoard::~CSoundBoard(void)
 	fclose(soundFP);
 #endif
 
+	if (m_midiOutCallback)
+		SCSP_SetMidiOutCallback(nullptr, nullptr);
 	SCSP_Deinit();
 
 	DSB = NULL;

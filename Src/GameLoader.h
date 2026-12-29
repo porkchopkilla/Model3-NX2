@@ -91,6 +91,8 @@ private:
   static int ReadZippedFile(unzFile zf, const std::string &filename, uint8_t *buffer, size_t size);
   bool LoadZippedFile(std::shared_ptr<uint8_t> *buffer, size_t *file_size, const GameLoader::File::ptr_t &file, const ZipArchive &zip) const;
   static bool MissingAttrib(const GameLoader &loader, const Util::Config::Node &node, const std::string &attribute);
+  bool ParsePatch(PatchesByRegion_t *patches_by_region, const Util::Config::Node &patch_node, const std::string &game_name) const;
+  bool ParsePatchSet(Game::PatchSet *patch_set, const Util::Config::Node &patchset_node, const std::string &game_name) const;
   bool LoadGamesFromXML(const Util::Config::Node &xml);
   bool MergeChildrenWithParents();
   void LogROMDefinition(const std::string &game_name, const RegionsByName_t &regions_by_name) const;
@@ -116,6 +118,10 @@ public:
   GameLoader(const std::string &xml_file);
   GameLoader(const char *xml_data, size_t xml_size, const std::string &source_name = "<memory>");
   bool Load(Game *game, ROMSet *rom_set, const std::string &zipfilename) const;
+
+  // Turns on a patch set of the game that Games.xml leaves off. Call it between
+  // Load() and the emulator's LoadGame(). False if the game has none of that name.
+  static bool ApplyPatchSet(ROMSet *rom_set, const Game &game, const std::string &name);
 
   // Files that are in the zip archive of the last Load() but could not be read
   const std::vector<std::string> &GetUnreadableFiles() const

@@ -33,7 +33,8 @@
 
 namespace GuestConsole
 {
-  enum class Outcome { Joined, Cancelled, Failed };
+  // NoWireless: failed, and the player can do something about it
+  enum class Outcome { Joined, Cancelled, Failed, NoWireless };
 
   struct Callbacks
   {

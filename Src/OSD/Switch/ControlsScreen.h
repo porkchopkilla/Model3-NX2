@@ -88,6 +88,9 @@ namespace ControlsScreen
     bool joined[kPlayers] = {}, done[kPlayers] = {};
     PadLayout::Hold hold[kPlayers] = {};
     bool remote[kPlayers] = {};           // points like a gun: a loose Joy-Con
+    // Has a controller, but aims without a gyro: "stick" or "mouse". Nobody
+    // waits for this player, and the picture says why.
+    const char *without[kPlayers] = {};
 
     void Join(bool secondPlayer);         // looks who is there
     int Count() const { return int(joined[0]) + int(joined[1]); }

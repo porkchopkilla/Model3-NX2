@@ -72,7 +72,9 @@ extern "C"
   // Starts it on threads of its own. It loads the game first.
   bool guest_copy_start(const GuestSetup *setup);
   bool guest_copy_loaded();                 // waits for that. False: it has failed.
-  // The file with the settings of its cabinet: it goes on and gets ready to draw
+  // The file with the settings of its cabinet: it goes on and gets ready to draw.
+  // A Model 2 game sets them itself if there is no such file, and what it has
+  // saved is written there at the end.
   void guest_copy_nvram(const char *file);
   void guest_copy_go();                     // and plays
   void guest_copy_pause(bool paused);
@@ -80,6 +82,8 @@ extern "C"
   // The next of its sound: 48 kHz, stereo. Silence while there is none.
   void guest_copy_sound(int16_t *samples, unsigned frames);
   int guest_copy_state();
+  // Model 2: Model2Cabinet::State of its cabinet
+  int guest_copy_cabinet();
   // Ends it and waits for that. Close the link first. Call it also when the
   // copy was only prepared.
   void guest_copy_stop();

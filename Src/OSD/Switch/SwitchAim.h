@@ -103,6 +103,7 @@ namespace SwitchAim
   // stick or the mouse, and not in handheld mode: that screen is always right
   // in front of the console.
   bool NeedsTarget(int player);
+  int Source(int player);               // Stick, Gyro or Mouse
   // The player would do well to center the aim: there is a gyro, and it was not
   // done just now
   bool WantsCenter(int player);

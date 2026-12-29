@@ -38,6 +38,8 @@ namespace GamePresets
      *   Dirt Devils 94%, 67%          L.A. Machineguns 89%, 36%, with stutter
      * and at 1280x720 Daytona USA 2 with 14%, 75%. The others are not measured;
      * they count as heavy on the later boards (Step 2.x) and medium otherwise.
+     * Model 2 games draw a few thousand polygons, without lights or blending:
+     * light, until logs say something else.
      */
     struct Known { const char *name; Load load; };
     const Known kKnown[] = {
@@ -47,6 +49,8 @@ namespace GamePresets
 
     Load LoadOf(const Game &game)
     {
+      if (game.platform == Game::PLATFORM_MODEL2)
+        return Light;
       const std::string &name = game.parent.empty() ? game.name : game.parent;
       for (const Known &k : kKnown)
       {
@@ -64,7 +68,6 @@ namespace GamePresets
       { "Supersampling", 1, 1, 0 }, { "RenderScale", 100, 100, 0 }, { "LowestResolution", 50, 50, 0 },
     };
     bool s_fullScreen = true;           // the player's own
-    int s_aim[2] = { 0, 0 };
     bool s_gunGame = false, s_docked = false;
     Game s_game;
 
@@ -92,12 +95,6 @@ namespace GamePresets
         n.own = config[n.key].ValueAsDefault<int>(n.normal);
       s_fullScreen = config["FullScreen"].ValueAsDefault<bool>(true);
     }
-
-    void RememberAim(const Util::Config::Node &config)
-    {
-      for (int p = 0; p < 2; p++)
-        s_aim[p] = config[kAim[p]].ValueAsDefault<int>(0);
-    }
   }
 
   void AddSettings(Util::Config::Node *config)
@@ -105,8 +102,10 @@ namespace GamePresets
     config->Set("GraphicsPresets", true, "Play");
     config->Set("ControlPresets", true, "Controller");
     config->Set("AimTarget", true, "Controller");
-    config->Set<std::string>("AimMatchLamachin", "none", "Controller", "", "");
-    config->Set<std::string>("AimMatchOceanhun", "none", "Controller", "", "");
+    config->Set("Rumble", 2, "Controller", 0, 3);
+    for (const char *key : { "AimMatchLamachin", "AimMatchLamachinP2", "AimMatchOceanhun", "AimMatchOceanhunP2", "AimMatchGunblade", "AimMatchGunbladeP2",
+                             "AimMatchRchase2", "AimMatchRchase2P2", "AimMatchRchase2a", "AimMatchRchase2aP2", "AimMatchBel", "AimMatchBelP2" })
+      config->Set<std::string>(key, "none", "Controller", "", "");
     config->Set("GunAimP1", 1, "Controller", 0, 2);
     config->Set("GunAimP2", 1, "Controller", 0, 2);
   }
@@ -138,7 +137,6 @@ namespace GamePresets
     s_gunGame = GameButtons::GroupOf(game) == PadLayout::Shooting;
     s_docked = docked;
     RememberPicture(config);
-    RememberAim(config);
     Again(config);
   }
 
@@ -155,14 +153,15 @@ namespace GamePresets
         Put(config, n.key, n.own);
       Put(config, "FullScreen", s_fullScreen);
     }
-    else if (key == "ControlPresets" && on)
-      RememberAim(config);
-    else if (key == "ControlPresets")
-    {
-      for (int p = 0; p < 2; p++)
-        Put(config, kAim[p], s_aim[p]);
-    }
+    else if (key == "ControlPresets" && !on)
+      KeepAim(config);
     Again(config);
+  }
+
+  void KeepAim(Util::Config::Node &config)
+  {
+    for (int p = 0; p < 2; p++)
+      Put(config, kAim[p], config[kGunAim[p]].ValueAsDefault<int>(1));
   }
 
   void Again(Util::Config::Node &config)

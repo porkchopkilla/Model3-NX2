@@ -30,6 +30,9 @@
 
 #include "Supermodel.h"
 #include "InputSystem.h"
+#ifdef __SWITCH2__
+#include "OSD/Switch/Rumble.h"
+#endif
 
 CInput::CInput(const char *inputId, const char *inputLabel, unsigned inputFlags, unsigned inputGameFlags, const char *defaultMapping, UINT16 initValue) : 
 	id(inputId), label(inputLabel), flags(inputFlags), gameFlags(inputGameFlags), m_defaultMapping(defaultMapping), value(initValue), prevValue(initValue),
@@ -114,6 +117,8 @@ const char* CInput::GetInputGroup()
 		case Game::INPUT_SKI:             return "Ski Controls";
 		case Game::INPUT_MAGTRUCK:        return "Magical Truck Controls";
 		case Game::INPUT_FISHING:         return "Fishing Controls";
+		case Game::INPUT_HEIGHT_LEVER:    return "Gun Barrel";
+		case Game::INPUT_DESERT_TANK:     return "Desert Tank Guns";
 		default:                          return "Misc";
 	}
 }
@@ -212,7 +217,13 @@ bool CInput::Changed() const
 
 bool CInput::SendForceFeedbackCmd(ForceFeedbackCmd ffCmd)
 {
+#ifdef __SWITCH2__
+	// The controllers have no wheel to push: it is turned into rumble
+	Rumble::Force(int(ffCmd.id), ffCmd.force);
+	return true;
+#else
 	if (m_source == NULL)
 		return false;
 	return m_source->SendForceFeedbackCmd(ffCmd);
+#endif
 }

@@ -32,6 +32,9 @@
 #include "WheelBoard.h"
 
 #include "Supermodel.h"
+#ifdef __SWITCH2__
+#include "OSD/Switch/Rumble.h"
+#endif
 #include <cstdio>
 #include <algorithm>
 
@@ -149,7 +152,11 @@ void CWheelBoard::Reset(void)
 
   m_simulated = false;  //TODO: make this run-time configurable when simulation mode is supported
 
-  if (!m_config["ForceFeedback"].ValueAsDefault<bool>(false))
+  bool enabled = m_config["ForceFeedback"].ValueAsDefault<bool>(false);
+#ifdef __SWITCH2__
+  enabled = enabled || Rumble::WantsWheelBoard();
+#endif
+  if (!enabled)
     Disable();
 
   // Stop any effects that may still be playing

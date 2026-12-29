@@ -62,12 +62,6 @@ namespace ButtonsTab
       Store(config, Key(Group(s_group), Hold(s_hold), action), ToText(buttons));
     }
 
-    // No game has all of these, so they can be on the same button
-    bool OnlyInSomeGames(int action)
-    {
-      return s_group == Driving && action >= View1 && action <= Music;
-    }
-
     void Assign(Util::Config::Node &config, uint64_t button)
     {
       s_note.clear();
@@ -79,7 +73,7 @@ namespace ButtonsTab
       Save(config, s_action, (Load(config, s_action) & ~s_old) | button);
       for (int a = 0; a < ActionCount; a++)
       {
-        if (a == s_action || !Used(Group(s_group), a) || (OnlyInSomeGames(a) && OnlyInSomeGames(s_action)))
+        if (a == s_action || !Used(Group(s_group), a) || MayShare(Group(s_group), a, s_action))
           continue;
         const uint64_t other = Load(config, a);
         if (other & button)

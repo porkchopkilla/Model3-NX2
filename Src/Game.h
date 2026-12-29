@@ -1,9 +1,12 @@
 #ifndef INCLUDED_GAME_H
 #define INCLUDED_GAME_H
 
+#include "ROMSet.h"
+#include <map>
 #include <string>
 #include <memory>
 #include <cstdint>
+#include <vector>
 
 struct Game
 {
@@ -13,8 +16,35 @@ struct Game
   std::string version;
   std::string manufacturer;
   unsigned year = 0;
-  std::string stepping;
+  std::string stepping;       // as in Games.xml
   std::string mpeg_board;
+  enum Platform
+  {
+    PLATFORM_MODEL3 = 0,      // Sega Model 3 arcade hardware
+    PLATFORM_MODEL2           // Sega Model 2 arcade hardware
+  };
+  Platform platform = PLATFORM_MODEL3;
+
+  // The Model 2 boards, from the stepping "2" (original), "2A" (the default),
+  // "2B" or "2C"
+  enum class Stepping
+  {
+    UNKNOWN = 0,
+    MODEL2,                   // Sega Model 2 (original)
+    MODEL2A,                  // Sega Model 2A-CRX
+    MODEL2B,                  // Sega Model 2B-CRX
+    MODEL2C                   // Sega Model 2C-CRX
+  };
+  Stepping board = Stepping::UNKNOWN;
+
+  // For display: "Model 3 Step 1.5", "Model 2A"
+  std::string HardwareName() const
+  {
+    if (platform == PLATFORM_MODEL2)
+      return "Model " + (stepping.empty() ? std::string("2A") : stepping);
+    return stepping.empty() ? "Model 3" : "Model 3 Step " + stepping;
+  }
+
   enum AudioTypes
   {
       MONO = 0,             // Merge DSB+SCSP1+SCSP2 to 1 channel mono
@@ -55,7 +85,9 @@ struct Game
     INPUT_SKI             = 0x00080000, // ski controls
     INPUT_MAGTRUCK        = 0x00100000, // magical truck controls
     INPUT_FISHING         = 0x00200000, // fishing controls
-    INPUT_ALL             = 0x003FFFFF
+    INPUT_HEIGHT_LEVER    = 0x02000000, // height lever (Desert Tank's gun barrel)
+    INPUT_DESERT_TANK     = 0x04000000, // Desert Tank buttons
+    INPUT_ALL             = 0x063FFFFF
   };
   uint32_t inputs = 0;
 
@@ -65,9 +97,21 @@ struct Game
     DRIVE_BOARD_WHEEL,
     DRIVE_BOARD_JOYSTICK,
     DRIVE_BOARD_SKI,
-    DRIVE_BOARD_BILLBOARD
+    DRIVE_BOARD_BILLBOARD,
+    DRIVE_BOARD_MOTION    // Model 2 motion slider (Manx TT DX)
   };
   DriveBoardType driveboard_type = DriveBoardType::DRIVE_BOARD_NONE;
+
+  // A group of ROM patches that can be turned on by name. A clone does not get
+  // the patch sets of its parent.
+  struct PatchSet
+  {
+    std::string name;
+    std::string description;
+    bool default_on = false;
+    std::map<std::string, std::vector<ROM::BigEndianPatch>> patches_by_region;
+  };
+  std::vector<PatchSet> patch_sets;   // in the order of the XML file
 };
 
 #endif  // INCLUDED_GAME_H

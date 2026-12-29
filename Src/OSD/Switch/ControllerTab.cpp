@@ -22,6 +22,7 @@
 #include "MenuPads.h"
 #include "Rows.h"
 #include "Pkgs/imgui/imgui.h"
+#include <algorithm>
 
 namespace ControllerTab
 {
@@ -116,9 +117,22 @@ namespace ControllerTab
       (calibration.running ? calibration.stop : calibration.start) = true;
     ImGui::EndDisabled();
 
+    Rows::Heading("Racing games");
+    {
+      static const char *const kStrengths[] = { "Off", "Light", "Normal", "Strong" };
+      int strength = std::clamp(config["Rumble"].ValueAsDefault<int>(2), 0, 3);
+      if (Rows::Choice("Rumble", &strength, kStrengths, 4, "The force feedback of the arcade's steering wheel: contact, crashes, rough ground."))
+        Store(config, "Rumble", strength);
+    }
+
     Rows::Heading("When a game starts");
-    changed |= Check(config, "Best controls for each game", "ControlPresets",
-                     "Gun games are aimed as set above, with the gyro at first. All other games use the stick.");
+    if (Check(config, "Best controls for each game", "ControlPresets",
+              "Gun games are aimed as set above, with the gyro at first. All other games use the stick."))
+    {
+      changed = true;
+      if (!GamePresets::Controls(config))
+        GamePresets::KeepAim(config);
+    }
     Check(config, "Ask for controllers", "AskControllers");
     Check(config, "Show the controls while it loads", "ControlsScreen");
     Check(config, "Target to line up the aim", "AimTarget", "At the start and after a pause.");

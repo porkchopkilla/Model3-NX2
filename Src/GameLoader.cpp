@@ -310,7 +310,8 @@ bool GameLoader::Region::FindFileIndexByOffset(size_t *idx, uint32_t offset) con
   return false;
 }
 
-static void PopulateGameInfo(Game *game, const Util::Config::Node &game_node)
+// Returns false if the game is not valid (prints the error)
+static bool PopulateGameInfo(Game *game, const Util::Config::Node &game_node)
 {
   game->name = game_node["name"].ValueAs<std::string>();
   game->parent = game_node["parent"].ValueAsDefault<std::string>("");
@@ -320,6 +321,31 @@ static void PopulateGameInfo(Game *game, const Util::Config::Node &game_node)
   game->year = game_node["identity/year"].ValueAsDefault<unsigned>(0);
   game->stepping = game_node["hardware/stepping"].ValueAsDefault<std::string>("");
   game->mpeg_board = game_node["hardware/mpeg_board"].ValueAsDefault<std::string>("");
+  const std::string platform = game_node["hardware/platform"].ValueAsDefault<std::string>("Sega Model 3");
+  if (platform == "Sega Model 2")
+  {
+    static const std::map<std::string, Game::Stepping> boards
+    {
+      { "",   Game::Stepping::MODEL2A },
+      { "2",  Game::Stepping::MODEL2 },
+      { "2A", Game::Stepping::MODEL2A },
+      { "2B", Game::Stepping::MODEL2B },
+      { "2C", Game::Stepping::MODEL2C }
+    };
+    const auto board = boards.find(game->stepping);
+    if (board == boards.end())
+    {
+      ErrorLog("Stepping '%s' of '%s' is not a Sega Model 2 stepping (2, 2A, 2B or 2C). Ignoring this game.", game->stepping.c_str(), game->name.c_str());
+      return false;
+    }
+    game->platform = Game::PLATFORM_MODEL2;
+    game->board = board->second;
+  }
+  else if (platform != "Sega Model 3" && !platform.empty())
+  {
+    ErrorLog("Unknown platform '%s' of '%s'. Ignoring this game.", platform.c_str(), game->name.c_str());
+    return false;
+  }
   std::map<std::string, Game::AudioTypes> audio_types
   {
     { "",                      Game::STEREO_LR }, // default to stereo
@@ -360,7 +386,9 @@ static void PopulateGameInfo(Game *game, const Util::Config::Node &game_node)
     { "analog_gun2",      Game::INPUT_ANALOG_GUN2 },
     { "ski",              Game::INPUT_SKI },
     { "magtruck",         Game::INPUT_MAGTRUCK },
-    { "fishing",          Game::INPUT_FISHING }
+    { "fishing",          Game::INPUT_FISHING },
+    { "height_lever",     Game::INPUT_HEIGHT_LEVER },
+    { "desert_tank",      Game::INPUT_DESERT_TANK }
   };
   for (auto &node: game_node["hardware/inputs"])
   {
@@ -376,10 +404,87 @@ static void PopulateGameInfo(Game *game, const Util::Config::Node &game_node)
     { "Wheel",      Game::DRIVE_BOARD_WHEEL },
     { "Joystick",   Game::DRIVE_BOARD_JOYSTICK },
     { "Ski",        Game::DRIVE_BOARD_SKI },
-    { "Billboard",  Game::DRIVE_BOARD_BILLBOARD}
+    { "Billboard",  Game::DRIVE_BOARD_BILLBOARD},
+    { "Motion",     Game::DRIVE_BOARD_MOTION}
   };
   std::string drive_board_type = game_node["hardware/drive_board"].ValueAsDefault<std::string>(std::string());
   game->driveboard_type = drive_board_types[drive_board_type];
+  return true;
+}
+
+// Returns false if the patch is not valid (prints the error)
+bool GameLoader::ParsePatch(PatchesByRegion_t *patches_by_region, const Util::Config::Node &patch_node, const std::string &game_name) const
+{
+  if (MissingAttrib(*this, patch_node, "region") ||
+      MissingAttrib(*this, patch_node, "bits") ||
+      MissingAttrib(*this, patch_node, "offset") ||
+      MissingAttrib(*this, patch_node, "value"))
+    return false;
+  std::string region = patch_node["region"].ValueAs<std::string>();
+  unsigned bits = patch_node["bits"].ValueAs<unsigned>();
+  uint32_t offset = patch_node["offset"].ValueAs<uint32_t>();
+  uint64_t value = patch_node["value"].ValueAs<uint64_t>();
+  if (bits != 8 && bits != 16 && bits != 32 && bits != 64)
+  {
+    ErrorLog("%s: Ignoring ROM patch in '%s' with invalid bit length. Must be 8, 16, 32, or 64!", m_xml_filename.c_str(), game_name.c_str());
+    return false;
+  }
+  ROM::BigEndianPatch patch(offset, value, bits);
+  if (patch_node["expect"].Exists())
+  {
+    patch.has_expected = true;
+    patch.expected = patch_node["expect"].ValueAs<uint64_t>();
+  }
+  (*patches_by_region)[region].push_back(patch);
+  return true;
+}
+
+// Returns false if the patch set is not valid (prints the error)
+bool GameLoader::ParsePatchSet(Game::PatchSet *patch_set, const Util::Config::Node &patchset_node, const std::string &game_name) const
+{
+  if (MissingAttrib(*this, patchset_node, "name"))
+    return false;
+  patch_set->name = patchset_node["name"].ValueAs<std::string>();
+  patch_set->description = patchset_node["description"].ValueAsDefault<std::string>("");
+  patch_set->default_on = patchset_node["default"].ValueAsDefault<std::string>("off") == "on";
+  for (auto &patch_node: patchset_node)
+  {
+    if (patch_node.Key() == "patch")
+      ParsePatch(&patch_set->patches_by_region, patch_node, game_name);
+  }
+  return !patch_set->patches_by_region.empty();
+}
+
+bool GameLoader::ApplyPatchSet(ROMSet *rom_set, const Game &game, const std::string &name)
+{
+  for (const Game::PatchSet &patch_set: game.patch_sets)
+  {
+    if (patch_set.name != name)
+      continue;
+    // All of it or nothing, and only where the ROM holds what the patch is for
+    for (const auto &v: patch_set.patches_by_region)
+    {
+      const auto rom = rom_set->rom_by_region.find(v.first);
+      for (const ROM::BigEndianPatch &patch: v.second)
+      {
+        uint64_t there = 0;
+        if (rom == rom_set->rom_by_region.end() || !rom->second.Read(&there, patch.offset, patch.bits) ||
+            (patch.has_expected && there != patch.expected))
+        {
+          ErrorLog("Patch set '%s' does not fit the ROMs of '%s'. It is left out.", name.c_str(), game.name.c_str());
+          return false;
+        }
+      }
+    }
+    for (const auto &v: patch_set.patches_by_region)
+    {
+      auto &patches = rom_set->rom_by_region[v.first].patches;
+      patches.insert(patches.end(), v.second.begin(), v.second.end());
+    }
+    InfoLog("Patch set '%s' of '%s': on.", name.c_str(), game.name.c_str());
+    return true;
+  }
+  return false;
 }
 
 bool GameLoader::LoadGamesFromXML(const Util::Config::Node &xml)
@@ -408,9 +513,13 @@ bool GameLoader::LoadGamesFromXML(const Util::Config::Node &xml)
         continue;
       }
       m_game_order.emplace(game_name, m_game_order.size());
+      if (!PopulateGameInfo(&m_game_info_by_game[game_name], game_node))
+      {
+        m_game_info_by_game.erase(game_name);
+        continue;
+      }
       RegionsByName_t &regions_by_name = m_regions_by_game[game_name];
       PatchesByRegion_t &patches_by_region = m_patches_by_game[game_name];
-      PopulateGameInfo(&m_game_info_by_game[game_name], game_node);
 
       for (auto &roms_node: game_node)
       {
@@ -467,21 +576,17 @@ bool GameLoader::LoadGamesFromXML(const Util::Config::Node &xml)
           if (patches_node.Key() != "patches")
             continue;
 
+          // A loose <patch> is always applied, a <patchset> only when it is on
           for (auto &patch_node: patches_node)
           {
-            if (MissingAttrib(*this, patch_node, "region") ||
-                MissingAttrib(*this, patch_node, "bits") ||
-                MissingAttrib(*this, patch_node, "offset") ||
-                MissingAttrib(*this, patch_node, "value"))
-              continue;
-            std::string region = patch_node["region"].ValueAs<std::string>();
-            unsigned bits = patch_node["bits"].ValueAs<unsigned>();
-            uint32_t offset = patch_node["offset"].ValueAs<uint32_t>();
-            uint64_t value = patch_node["value"].ValueAs<uint64_t>();
-            if (bits != 8 && bits != 16 && bits != 32 && bits != 64)
-              ErrorLog("%s: Ignoring ROM patch in '%s' with invalid bit length. Must be 8, 16, 32, or 64!", m_xml_filename.c_str(), game_name.c_str());
+            if (patch_node.Key() == "patchset")
+            {
+              Game::PatchSet patch_set;
+              if (ParsePatchSet(&patch_set, patch_node, game_name))
+                m_game_info_by_game[game_name].patch_sets.push_back(patch_set);
+            }
             else
-              patches_by_region[region].push_back(ROM::BigEndianPatch(offset, value, bits));
+              ParsePatch(&patches_by_region, patch_node, game_name);
           }
         }
       }
@@ -866,7 +971,7 @@ void GameLoader::ChooseGameInZipArchive(std::string *chosen_game, bool *missing_
     chosen_game->assign(first(complete_games));
   else
   {
-    ErrorLog("No complete Model 3 games found in '%s'.", zipfilename.c_str());
+    ErrorLog("No complete Model 2 or Model 3 games found in '%s'.", zipfilename.c_str());
     return;
   }
 
@@ -1070,6 +1175,14 @@ bool GameLoader::LoadROMs(ROMSet *rom_set, const std::string &game_name, const Z
       ErrorLog("%s: Ignoring ROM patch for undefined region '%s' in '%s'.", m_xml_filename.c_str(), region_name.c_str(), game_name.c_str());
     else if (rom_set->rom_by_region.find(region_name) != rom_set->rom_by_region.end())
       rom_set->rom_by_region[region_name].patches = patches;
+  }
+  if (!error)
+  {
+    for (const Game::PatchSet &patch_set: it->second.patch_sets)
+    {
+      if (patch_set.default_on)
+        ApplyPatchSet(rom_set, it->second, patch_set.name);
+    }
   }
   return error;
 }

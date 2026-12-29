@@ -59,6 +59,8 @@ namespace GuestConsole
     std::mutex s_nameMutex;
     std::string s_name;
 
+    constexpr Result kNotNow = MAKERESULT(203, 23);     // 2203-0023
+
     // The newest picture. One buffer is written, one shown, one lies ready.
     std::mutex s_pictureMutex;
     std::condition_variable s_pictureCame;
@@ -131,6 +133,18 @@ namespace GuestConsole
       accountExit();
       Log(false, "User: %s", from);
       return user;
+    }
+
+    // Two consoles find each other by radio, without a network: it only has to
+    // be on (Airplane Mode). -1: the system does not say.
+    int WirelessOn()
+    {
+      if (R_FAILED(nifmInitialize(NifmServiceType_User)))
+        return -1;
+      bool on = false;
+      const Result rc = nifmIsWirelessCommunicationEnabled(&on);
+      nifmExit();
+      return R_FAILED(rc) ? -1 : on ? 1 : 0;
     }
 
     /*
@@ -428,6 +442,8 @@ namespace GuestConsole
     config.sensors = false;
     config.audio = { true, 1.0f, 1.0f, 1.0f };
     config.user = HostUser();
+    const int wireless = WirelessOn();
+    Log(false, "GameShare: the wireless connection is %s", wireless < 0 ? "in an unknown state" : wireless ? "on" : "off");
     s_hostMade = true;
     rc = gameshareHostCreate(&s_host, &config);
     if (R_FAILED(rc))
@@ -447,6 +463,15 @@ namespace GuestConsole
       const char *where = !s_host.stpl_initialized ? "the service is not there" : !s_host.host_initialized ? "it could not be set up" :
                           !s_host.session_open ? "the console's GameShare screen" : "the stream did not start";
       Log(true, "GameShare: %s: %s", where, Code(rc).c_str());
+      if (wireless == 0 || rc == kNotNow)
+      {
+        // What the log of 28 December 2026 has: four times this answer while
+        // the console had no connection, and none once it was back
+        problem = std::string(wireless == 0 ? "The wireless connection of this console is off." : "The console does not allow GameShare at the moment.") +
+                  "\n\nHold the HOME button: Airplane Mode has to be off in the quick settings, on both consoles. "
+                  "Then come back here and try again. The internet is not needed.\n\n(" + Code(rc) + ")";
+        return Outcome::NoWireless;
+      }
       problem = std::string("GameShare did not start: ") + where + " (" + Code(rc) + ").";
       return Outcome::Failed;
     }

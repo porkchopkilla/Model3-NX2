@@ -97,6 +97,17 @@ public:
 	const UINT16 *Contents(void) const { return regs; }
 
 	/*
+	 * SetRegister(n, value):
+	 *
+	 * Writes to the memory directly, as if it had been programmed elsewhere.
+	 *
+	 * Parameters:
+	 *		n		Register, 0-63.
+	 *		value	Its new contents.
+	 */
+	void SetRegister(unsigned n, UINT16 value) { regs[n & 63] = value; }
+
+	/*
 	 * Reset(void):
 	 *
 	 * Resets the device, putting it into a locked state. Does not modify the

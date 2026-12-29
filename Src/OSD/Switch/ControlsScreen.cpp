@@ -119,30 +119,16 @@ namespace ControlsScreen
       ImVec2 arrow = ImVec2(0, 0);        // D-pad button: where its arrow points as the Joy-Con is held
     };
 
-    std::string Label(const Game &game, Group group, int action)
-    {
-      if (group == Shooting)
-      {
-        const bool starWars = (game.inputs & Game::INPUT_ANALOG_JOYSTICK) != 0;
-        switch (action)
-        {
-        case Shoot:  return starWars ? "Trigger" : "Shoot";
-        case Second: return starWars ? "Event button" : game.name.compare(0, 8, "lostwsga") == 0 ? "Reload / 2nd trigger" : "2nd trigger";
-        case Third:  return "Trigger 2";
-        case Fourth: return "Event button 2";
-        }
-      }
-      if (action == RearBrake)
-        return "Rear brake";
-      if (action == Music)
-        return "Music";
-      return Info(action).label;
-    }
-
     // What moving a stick does
-    std::string StickText(const Util::Config::Node &config, Group group, bool leftStick, bool alone)
+    std::string StickText(const Util::Config::Node &config, const Game &game, Group group, bool leftStick, bool alone)
     {
       const bool first = leftStick || alone;
+      if (GameButtons::Is(game, "desert"))
+        return leftStick && !alone ? "Steer" : alone ? "Steer / barrel" : "Barrel";
+      if (GameButtons::Is(game, "waverunr"))
+        return first ? "Steer / lean" : "Lean";
+      if (GameButtons::Is(game, "powsled"))
+        return "";
       switch (group)
       {
       case Shooting:
@@ -168,7 +154,7 @@ namespace ControlsScreen
         // The operator's buttons are not for playing
         if (a == Service || a == Test || !GameButtons::InGame(game, a) || !(GameButtons::Read(config, group, hold, a) & button))
           continue;
-        const std::string label = Label(game, group, a);
+        const std::string label = GameButtons::Label(game, a);
         if (text.find(label) == std::string::npos)
           text += (text.empty() ? "" : " / ") + label;
       }
@@ -601,11 +587,13 @@ namespace ControlsScreen
         std::string text = Does(config, game, group, hold, button);
         if (button == StickL || button == StickR)
         {
-          std::string moves = StickText(config, group, left, alone);
+          std::string moves = StickText(config, game, group, left, alone);
           // Its directions can be buttons, too
           const uint64_t directions = left ? LStickLeft | LStickUp | LStickRight | LStickDown : RStickLeft | RStickUp | RStickRight | RStickDown;
           const std::string tilted = Does(config, game, group, hold, directions);
-          if (tilted == "Turn left / Turn right")
+          if (tilted == "Barrel up / Barrel down")
+            ;                             // said already
+          else if (tilted == "Turn left / Turn right")
             moves += std::string(moves.empty() ? "" : " / ") + "Turn";
           else if (!tilted.empty())
             moves += (moves.empty() ? "" : " / ") + tilted;
@@ -1148,6 +1136,8 @@ namespace ControlsScreen
       joined[p] = view.connected && (p == 0 || secondPlayer) && SwitchAim::NeedsTarget(p);
       hold[p] = view.hold;
       remote[p] = SwitchAim::LikeRemote(p);
+      const int source = SwitchAim::Source(p);
+      without[p] = !view.connected || (p != 0 && !secondPlayer) || source == SwitchAim::Gyro ? nullptr : source == SwitchAim::Mouse ? "mouse" : "stick";
     }
   }
 
@@ -1187,6 +1177,8 @@ namespace ControlsScreen
     {
       if (joined[p])
         InfoLog("Target: player %d %s", p + 1, done[p] ? "is ready" : "did not shoot at it");
+      else if (without[p])
+        InfoLog("Target: not for player %d, who aims with the %s", p + 1, without[p]);
     }
   }
 
@@ -1242,7 +1234,12 @@ namespace ControlsScreen
       for (const Part &part : parts)
         at += gap + (part.key ? Hint(draw, at, y - 149.0f * s, part.text.c_str())
                               : Line(draw, Side::Left, at, y - 149.0f * s, room, unit * 1.12f, text, part.text));
-      Line(draw, Side::Middle, x, y - 113.0f * s, room, unit * 0.92f, dim, "No pointer to line up. Just aim and shoot.");
+      const int other = step.without[0] ? 0 : step.without[1] ? 1 : -1;
+      if (other >= 0)
+        Line(draw, Side::Middle, x, y - 113.0f * s, room, unit * 0.92f, text,
+             "Player " + std::to_string(other + 1) + " aims with the " + step.without[other] + ". To change it: Settings, Controls.");
+      else
+        Line(draw, Side::Middle, x, y - 113.0f * s, room, unit * 0.92f, dim, "No pointer to line up. Just aim and shoot.");
     }
 
     // The target. A ring that closes in on it draws the eye there.
@@ -1261,13 +1258,14 @@ namespace ControlsScreen
 
     // The Joy-Cons that point at it, and the boxes: who has shot
     const float box = 130.0f * s * boxScale, high = 30.0f * s * boxScale;
+    const bool both = (step.joined[0] || step.without[0]) && (step.joined[1] || step.without[1]);
     for (int i = 0; i < AimStep::kPlayers; i++)
     {
-      if (!step.joined[i])
+      if (!step.joined[i] && !step.without[i])
         continue;
-      const float side = count == 1 ? 0.0f : i == 0 ? -1.0f : 1.0f;
-      const float from = x + side * 78.0f * s;
-      if (step.remote[i])
+      const float side = !both ? 0.0f : i == 0 ? -1.0f : 1.0f;
+      const float from = x + (count == 1 ? 0.0f : side) * 78.0f * s;
+      if (step.joined[i] && step.remote[i])
       {
         const Place place = { step.hold[i] == LeftAlone, false, from - 9.0f * s, y + 77.0f * s, 18.0f * s };
         const ImVec2 tip(from, place.y - 9.0f * s);
@@ -1279,7 +1277,7 @@ namespace ControlsScreen
         DrawJoyCon(draw, place, place.left ? ZL : ZR, false);
       }
       const ImVec2 a(x + side * (box * 0.5f + 8.0f * s) - box * 0.5f, boxes - high * 0.5f), b(a.x + box, a.y + high);
-      const std::string label = "P" + std::to_string(i + 1) + " READY";
+      const std::string label = "P" + std::to_string(i + 1) + (step.joined[i] ? " READY" : step.without[i][0] == 'm' ? " MOUSE" : " STICK");
       const float size = Fit(label, unit * 0.85f * boxScale, box - 16.0f * s), corner = std::min(Themes::Rounding(), high * 0.5f);
       draw->AddRectFilled(a, b, step.done[i] ? green : Themes::Get32(Colour::Solid, 0.93f), corner);
       draw->AddRect(a, b, step.done[i] ? white : dim, corner, 0, 1.6f * s);

@@ -274,6 +274,13 @@ CInputs::CInputs(std::shared_ptr<CInputSystem> system)
 	fishingCast   = AddSwitchInput( "FishingCast",    "Cast",           Game::INPUT_FISHING, "NONE");
 	fishingSelect = AddSwitchInput( "FishingSelect",  "Select",         Game::INPUT_FISHING, "NONE");
 	fishingTension= AddAnalogInput("FishingTension", "Tension",	      Game::INPUT_FISHING, "NONE"); // getbass only
+
+	// Desert Tank (Model 2)
+	auto heightLeverDown = AddAnalogInput("HeightLeverDown", "Gun Barrel Down", Game::INPUT_HEIGHT_LEVER, "NONE");
+	auto heightLeverUp   = AddAnalogInput("HeightLeverUp",   "Gun Barrel Up",   Game::INPUT_HEIGHT_LEVER, "NONE");
+	heightLever          = AddAxisInput(  "HeightLever",     "Gun Barrel",      Game::INPUT_HEIGHT_LEVER, "NONE", heightLeverDown, heightLeverUp);
+	desertTankMachineGun = AddSwitchInput("DesertTankMachineGun", "Machine Gun", Game::INPUT_DESERT_TANK, "NONE");
+	desertTankCannon     = AddSwitchInput("DesertTankCannon",     "Cannon",      Game::INPUT_DESERT_TANK, "NONE");
 }
 
 CInputs::~CInputs()

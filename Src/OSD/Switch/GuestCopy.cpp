@@ -28,6 +28,7 @@
 #include "GuestCopy.h"
 #include "CabinetLink.h"
 #include "GameButtons.h"
+#include "Model2Cabinet.h"
 #include "RunState.h"
 #include "SwitchAim.h"
 #include "SwitchGLDebug.h"
@@ -38,10 +39,12 @@
 #include "Supermodel.h"
 #include "BlockFile.h"
 #include "Game.h"
+#include "Graphics/Model1Render.h"
 #include "Graphics/New3D/New3D.h"
 #include "Graphics/Render2D.h"
 #include "Graphics/SuperAA.h"
 #include "Inputs/Inputs.h"
+#include "Model2/Model2.h"
 #include "Model3/Model3.h"
 #include "OSD/Audio.h"
 #include "ROMSet.h"
@@ -63,6 +66,8 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -77,6 +82,7 @@ namespace
   std::unique_ptr<Util::Config::Node> s_config;
   std::thread s_thread;
   std::atomic<int> s_state{ GuestIdle };
+  std::atomic<int> s_cabinet{ Model2Cabinet::Working };
 
   // What the first copy asks for
   std::mutex s_askMutex;
@@ -522,8 +528,13 @@ void EndFrameVideo()
 namespace
 {
   // As LoadNVRAM() in Main.cpp
-  void LoadCabinet(CModel3 *model3, const std::string &file)
+  void LoadCabinet(IEmulator *emulator, const std::string &file)
   {
+    if (emulator->GetGame().platform == Game::PLATFORM_MODEL2 && !std::ifstream(file))
+    {
+      InfoLog("No cabinet settings yet: the game makes its own");
+      return;
+    }
     CBlockFile nvram;
     int32_t version = -1;
     if (Result::OKAY != nvram.Load(file) || Result::OKAY != nvram.FindBlock("Supermodel NVRAM State") ||
@@ -532,9 +543,26 @@ namespace
       ErrorLog("The settings of the second cabinet were not found in '%s'. The two may not link up.", file.c_str());
       return;
     }
-    model3->LoadNVRAM(&nvram);
+    emulator->LoadNVRAM(&nvram);
     nvram.Close();
     InfoLog("Cabinet settings read from '%s'", file.c_str());
+  }
+
+  // As SaveNVRAM() there. A Model 3 cabinet gets its settings anew every time.
+  void SaveCabinet(IEmulator *emulator, const std::string &file)
+  {
+    CBlockFile nvram;
+    if (Result::OKAY != nvram.Create(file, "Supermodel NVRAM State", "Supermodel Version " SUPERMODEL_VERSION))
+    {
+      ErrorLog("The settings of the second cabinet could not be written to '%s'", file.c_str());
+      return;
+    }
+    const int32_t version = 0;
+    nvram.Write(&version, sizeof(version));
+    nvram.Write(emulator->GetGame().name);
+    emulator->SaveNVRAM(&nvram);
+    nvram.Close();
+    InfoLog("Cabinet settings written to '%s'", file.c_str());
   }
 
   // True: go on. False: the copy is to end.
@@ -555,14 +583,59 @@ namespace
     SwitchProfile::Report();
   }
 
-  void Play(CModel3 *model3, CInputs *inputs, const Game &game)
+  // Where the time goes, in ms per frame
+  class Times
+  {
+  public:
+    explicit Times(IEmulator *emulator)
+      : m_model2(dynamic_cast<CModel2 *>(emulator)),
+        m_model3(dynamic_cast<CModel3 *>(emulator))
+    {
+    }
+
+    void Add()
+    {
+      const bool two = m_model2 != nullptr;
+      const CModel2::Timings none, &t2 = two ? m_model2->GetTimings() : none;
+      const FrameTimings t3 = m_model3 ? m_model3->GetTimings() : FrameTimings();
+      const float now[kParts] = { two ? t2.board : float(t3.ppcTicks), two ? t2.render : float(t3.renderTicks), t2.sound, t2.wait };
+      for (int i = 0; i < kParts; i++)
+      {
+        m_all[i] += now[i];
+        m_most[i] = std::max(m_most[i], now[i]);
+      }
+    }
+
+    void Report(unsigned frames)
+    {
+      if (!frames)
+        return;
+      if (m_model2)
+        InfoLog("Time per frame (ms): main board %.1f (max %.1f), render %.1f (max %.1f), sound %.1f, waiting for the board %.1f",
+                m_all[0] / frames, m_most[0], m_all[1] / frames, m_most[1], m_all[2] / frames, m_all[3] / frames);
+      else
+        InfoLog("Time per frame (ms): PowerPC %.1f (max %.0f), render %.1f (max %.0f)", m_all[0] / frames, m_most[0], m_all[1] / frames, m_most[1]);
+      Forget();
+      std::fill(std::begin(m_most), std::end(m_most), 0.0f);
+    }
+
+    void Forget() { std::fill(std::begin(m_all), std::end(m_all), 0.0); }
+
+  private:
+    static constexpr int kParts = 4;
+    CModel2 *const m_model2;
+    CModel3 *const m_model3;
+    double m_all[kParts] = {};
+    float m_most[kParts] = {};
+  };
+
+  void Play(IEmulator *emulator, Model2Cabinet *cabinet, CInputs *inputs, const Game &game)
   {
     const double frame = 1.0 / std::clamp(double(std::abs((*s_config)["RefreshRate"].ValueAsDefault<float>(60.0f))), 30.0, 120.0);
     const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(frame));
     auto next = Clock::now(), reported = next;
     unsigned frames = 0;
-    uint64_t ppc = 0, render = 0;
-    uint32_t mostPpc = 0, mostRender = 0;
+    Times times(emulator);
     for (;;)
     {
       {
@@ -570,32 +643,38 @@ namespace
         if (s_paused && !s_stop)
         {
           lock.unlock();
-          model3->PauseThreads();
+          emulator->PauseThreads();
           lock.lock();
           s_asked.wait(lock, [] { return s_stop || !s_paused; });
           if (!s_stop)
           {
             lock.unlock();
-            model3->ResumeThreads();
+            emulator->ResumeThreads();
             lock.lock();
           }
           SwitchProfile::FrameGap();
           next = reported = Clock::now();
           frames = 0;
-          ppc = render = 0;
+          times.Forget();
         }
         if (s_stop)
           break;
       }
       SwitchPads::Update();
       GameButtons::Apply(game, inputs);
-      model3->RunFrame();
+      emulator->RunFrame();
       frames++;
-      const FrameTimings times = model3->GetTimings();
-      ppc += times.ppcTicks;
-      render += times.renderTicks;
-      mostPpc = std::max(mostPpc, uint32_t(times.ppcTicks));
-      mostRender = std::max(mostRender, uint32_t(times.renderTicks));
+      times.Add();
+      if (cabinet)
+      {
+        if (cabinet->Frame())
+        {
+          emulator->PauseThreads();
+          emulator->Reset();
+          emulator->ResumeThreads();
+        }
+        s_cabinet = cabinet->GetState();
+      }
 
       // Linked, the first console sets the speed. Before that this one keeps
       // it by itself.
@@ -614,15 +693,13 @@ namespace
       now = Clock::now();
       if (now - reported >= std::chrono::seconds(10))
       {
-        InfoLog("Time per frame (ms): PowerPC %.1f (max %u), render %.1f (max %u)", double(ppc) / frames, mostPpc, double(render) / frames, mostRender);
+        times.Report(frames);
         Report(Seconds(now - reported), frames);
         reported = now;
         frames = 0;
-        ppc = render = 0;
-        mostPpc = mostRender = 0;
       }
     }
-    model3->PauseThreads();
+    emulator->PauseThreads();
   }
 
   // Returns false if something is wrong. The log says what.
@@ -633,30 +710,40 @@ namespace
     if (!OpenGL())
       return false;
 
-    std::unique_ptr<CModel3> model3(new CModel3(config));
+    CModel2 *const model2 = game.platform == Game::PLATFORM_MODEL2 ? new CModel2(config) : nullptr;
+    std::unique_ptr<IEmulator> emulator(model2 ? static_cast<IEmulator *>(model2) : new CModel3(config));
     const ROMSet &roms = *static_cast<const ROMSet *>(s_setup.roms);
-    if (Result::OKAY != model3->Init() || Result::OKAY != model3->LoadGame(game, roms))
+    if (Result::OKAY != emulator->Init() || Result::OKAY != emulator->LoadGame(game, roms))
       return false;
-    const Game own = model3->GetGame();
+    const Game own = emulator->GetGame();
     SetState(GuestReady);                 // the ROMs are not needed any longer
     MpegDec::LoadCustomTracks(s_setup.music, own);
 
     if (!WaitFor(s_haveFile))
       return true;
-    LoadCabinet(model3.get(), s_file);
+    LoadCabinet(emulator.get(), s_file);
+    std::unique_ptr<Model2Cabinet> cabinet;
+    if (model2)
+    {
+      cabinet.reset(new Model2Cabinet(model2, 1));
+      cabinet->Start();
+      s_cabinet = cabinet->GetState();
+    }
 
     SetAudioType(own.audio);
     if (Result::OKAY != OpenAudio(config))
       return false;
     CInputs inputs(nullptr);              // nothing is read but SwitchPads
     GameButtons::Configure(config, GameButtons::GroupOf(own));
-    model3->AttachInputs(&inputs);
+    emulator->AttachInputs(&inputs);
 
     const float refresh = std::max(std::abs(config["RefreshRate"].ValueAsDefault<float>(60.0f)), 30.0f);
     SwitchProfile::ConfigureScale(100, 1000.0f / refresh, kGuestHeight);
-    if (s_setup.scale3D < 1.0f)
-      SwitchProfile::FixScale(s_setup.scale3D);
-    SwitchProfile::scale3D = s_setup.scale3D;
+    // (The Model 2 games' few polygons are drawn at the full 720p)
+    const float scale3D = model2 ? 1.0f : s_setup.scale3D;
+    if (scale3D < 1.0f)
+      SwitchProfile::FixScale(scale3D);
+    SwitchProfile::scale3D = scale3D;
 
     SetGeometry(config);
     const GuestPlace &g = s_place;
@@ -664,28 +751,35 @@ namespace
     {
       SuperAA superAA(1, CRTcolor(config["CRTcolors"].ValueAsDefault<int>(0)), 1.0f, 1);
       superAA.Init(kGuestWidth, kGuestHeight);
-      CRender2D render2D(config);
-      New3D::CNew3D render3D(config, own.name);
+      // As CreateRender2D() and CreateRender3D() in Main.cpp
+      std::unique_ptr<IRender2D> render2D(model2 ? static_cast<IRender2D *>(new CModel1Render()) : new CRender2D(config));
+      std::unique_ptr<New3D::CNew3D> render3D(model2 ? nullptr : new New3D::CNew3D(config, own.name));
       const UpscaleMode upscale = UpscaleMode(config["UpscaleMode"].ValueAsDefault<int>(2));
-      fine = Result::OKAY == render2D.Init(g.x, g.y, g.w, g.h, kGuestWidth, kGuestHeight, superAA.GetTargetID(), upscale) &&
-             Result::OKAY == render3D.Init(g.x, g.y, g.w, g.h, kGuestWidth, kGuestHeight, superAA.GetTargetID());
+      fine = Result::OKAY == render2D->Init(g.x, g.y, g.w, g.h, kGuestWidth, kGuestHeight, superAA.GetTargetID(), upscale) &&
+             (!render3D || Result::OKAY == render3D->Init(g.x, g.y, g.w, g.h, kGuestWidth, kGuestHeight, superAA.GetTargetID()));
       if (fine)
       {
-        model3->AttachRenderers(&render2D, &render3D, &superAA);
-        InfoLog("Ready: %ux%u at %u,%u in 1280x720, 3D at %.0f%%", g.w, g.h, g.x, g.y, s_setup.scale3D * 100.0f);
+        emulator->AttachRenderers(render2D.get(), render3D.get(), &superAA);
+        InfoLog("Ready: %ux%u at %u,%u in 1280x720, 3D at %.0f%%", g.w, g.h, g.x, g.y, scale3D * 100.0f);
         if (WaitFor(s_go))
         {
-          model3->Reset();
+          emulator->Reset();
           SetState(GuestRunning);
           {
             std::lock_guard<std::mutex> lock(s_askMutex);
             s_silent = s_paused;
           }
-          Play(model3.get(), &inputs, own);
+          Play(emulator.get(), cabinet.get(), &inputs, own);
           s_silent = true;
+          if (cabinet)
+          {
+            cabinet->Report();
+            SaveCabinet(emulator.get(), s_file);
+          }
         }
       }
-      model3.reset();                     // its threads, before what they use
+      cabinet.reset();
+      emulator.reset();                   // its threads, before what they use
       CloseAudio();
     }
     return fine;
@@ -750,6 +844,7 @@ extern "C"
     ppc_set_jit_chain_indirect(config["JitChainIndirect"].ValueAsDefault<bool>(true));
 #endif
     s_stop = s_go = s_paused = s_haveFile = false;
+    s_cabinet = Model2Cabinet::Working;
     s_state = GuestLoading;
     s_thread = std::thread(Main);
     return true;
@@ -797,6 +892,11 @@ extern "C"
   int guest_copy_state()
   {
     return s_state;
+  }
+
+  int guest_copy_cabinet()
+  {
+    return s_cabinet;
   }
 
   void guest_copy_stop()

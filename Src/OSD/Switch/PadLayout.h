@@ -34,7 +34,7 @@ namespace PadLayout
   inline const char *GroupName(int group)
   {
     static const char *const names[] = { "Shooting games", "Driving games", "Fighting games", "Virtua Striker 2",
-                                         "Spikeout", "Virtual-On", "Bass Fishing", "Ski Champ", "Magical Truck Adventure" };
+                                         "Spikeout", "Virtual-On", "Bass Fishing", "Skiing and skating", "Magical Truck Adventure" };
     return names[group];
   }
 
@@ -91,7 +91,7 @@ namespace PadLayout
     Shoot, Second, Third, Fourth, Center,
     // Driving
     Accelerate, Brake, GearUp, GearDown, View1, View2, View3, View4, ChangeView,
-    HandBrake, RearBrake, Music, SteerLeft, SteerRight,
+    HandBrake, RearBrake, Music, RidePunch, RideKick, MachineGun, Cannon, BarrelUp, BarrelDown, SteerLeft, SteerRight,
     // The others
     Punch, Kick, Guard, Escape,
     ShortPass, LongPass, SoccerShoot,
@@ -112,7 +112,7 @@ namespace PadLayout
     static const ActionInfo info[ActionCount] = {
       { "Shoot",      "Shoot",                    Shooting },
       { "Second",     "Reload / 2nd trigger",     Shooting },
-      { "Third",      "Star Wars: trigger 2",     Shooting },
+      { "Third",      "Trigger 2 / change view",  Shooting },
       { "Fourth",     "Star Wars: action 2",      Shooting },
       { "Center",     "Center the aim",           Shooting },
       { "Accelerate", "Accelerate",               Driving },
@@ -127,6 +127,12 @@ namespace PadLayout
       { "HandBrake",  "Handbrake",                Driving },
       { "RearBrake",  "Rear brake (Harley)",      Driving },
       { "Music",      "Music (Harley)",           Driving },
+      { "Punch",      "Punch (Motor Raid)",       Driving },
+      { "Kick",       "Kick (Motor Raid)",        Driving },
+      { "MachineGun", "Machine gun (Desert)", Driving },
+      { "Cannon",     "Cannon (Desert)",     Driving },
+      { "BarrelUp",   "Barrel up (Desert)",  Driving },
+      { "BarrelDown", "Barrel down (Desert)", Driving },
       { "SteerLeft",  "Steer left",               Driving },
       { "SteerRight", "Steer right",              Driving },
       { "Punch",      "Punch",                    Fighting },
@@ -171,6 +177,30 @@ namespace PadLayout
     return group < GroupCount && (Info(action).group == group || Info(action).group == GroupCount);
   }
 
+  // Whether two actions of the driving games can be on the same button, because
+  // no game has both
+  inline bool MayShare(Group group, int a, int b)
+  {
+    if (group != Driving || a == b)
+      return false;
+    const auto some = [](int x) { return x >= View1 && x <= Music; };
+    const auto motorRaid = [](int x) { return x == RidePunch || x == RideKick; };
+    const auto desertTank = [](int x) { return x >= MachineGun && x <= BarrelDown; };
+    if (some(a) && some(b))
+      return true;
+    if (motorRaid(b) || (desertTank(b) && !motorRaid(a)))
+    {
+      const int c = a;
+      a = b;
+      b = c;
+    }
+    if (motorRaid(a))
+      return some(b) || desertTank(b) || b == GearUp || b == GearDown;
+    if (desertTank(a))
+      return b == Brake || b == GearDown || (b >= View4 && b <= Music);
+    return false;
+  }
+
   // One Joy-Con alone is pointed like a gun in shooting games. In all the others
   // it is held sideways, rail up. Its four buttons are then, seen by the player:
   //   on the right X or Down, below A or Left, on the left B or Up, above Y or Right
@@ -201,6 +231,14 @@ namespace PadLayout
     case HandBrake:  b = { Y,      leftL,        leftR }; break;
     case RearBrake:  b = { Y,      leftL,        leftR }; break;
     case Music:      b = { Up,     0,            0 }; break;
+    // Each of these is in one game, which does not have what else is there: MayShare()
+    case RidePunch:  b = { L | X,  aboveL,       aboveR }; break;
+    case RideKick:   b = { R | Y,  leftL,        leftR }; break;
+    case MachineGun: b = { ZL | B, belowL,       belowR }; break;
+    case Cannon:     b = { L,      LeftSL | L,   RightSL | R }; break;
+    // One Joy-Con alone: the stick, up and down
+    case BarrelUp:   b = { RStickUp,   0,        0 }; break;
+    case BarrelDown: b = { RStickDown, 0,        0 }; break;
     case SteerLeft:  b = { Left,   0,            0 }; break;
     case SteerRight: b = { Right,  0,            0 }; break;
 

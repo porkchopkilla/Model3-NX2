@@ -17,6 +17,8 @@
  */
 
 #include "GameSettings.h"
+#include "GameButtons.h"
+#include "Game.h"
 #include "GamePresets.h"
 #include "SideArt.h"
 #include <algorithm>
@@ -56,7 +58,10 @@ namespace GameSettings
     const Choices kVSync[]   = { { 0, "off" }, { 2, "only in the dock" }, { 1, "always" }, { 0, nullptr } };
     const Choices kBoost[]   = { { 0, "off" }, { 1, "medium" }, { 2, "high" }, { 0, nullptr } };
     const Choices kSources[] = { { 0, "stick" }, { 1, "gyro" }, { 2, "mouse" }, { 0, nullptr } };
+    const Choices kRumble[]  = { { 0, "off" }, { 1, "light" }, { 2, "normal" }, { 3, "strong" }, { 0, nullptr } };
     const Choices kSides[]   = { { 0, "right one" }, { 1, "left one" }, { 0, nullptr } };
+
+    const Choices kSeeThrough[] = { { 0, "fine dots" }, { 1, "dots, as in the arcade" }, { 2, "smooth" }, { 0, nullptr } };
 
     // The same ones as in the game list (Gui.cpp)
     struct Size { int x, y; bool full; };
@@ -90,6 +95,8 @@ namespace GameSettings
         "Changes the colors to those of a tube screen of the time." },
       { Video, "NoWhiteFlash", "No white flashes", Kind::Check, 0, Picture, nullptr, 0, 0, 0,
         "Keeps the last picture where a game turns the screen white." },
+      { Video, "Transparency", "See-through surfaces", Kind::Choice, 0, Picture, kSeeThrough, 0, 0, 0,
+        "This machine draws every other pixel of glass and shadows. Smooth mixes the colors." },
       { Video, "Crosshairs", "Crosshairs", Kind::Choice, 0, None, kWho, 0, 0, 0,
         "Supermodel's own crosshairs, for games that show nothing where you aim." },
       { Video, "ShowFPSOnScreen", "Show the frame rate", Kind::Check, 0, None, nullptr, 0, 0, 0,
@@ -108,6 +115,8 @@ namespace GameSettings
       { Speed, "RefreshRate", "Game speed", Kind::Rate, 60, Timing, nullptr, 0, 0, 0,
         "The arcade machines ran at 57.5 FPS. 60 fits a TV." },
 
+      { Controls, "Rumble", "Rumble", Kind::Choice, 2, None, kRumble, 0, 0, 0,
+        "What the wheel's motor does in the arcade: contact, crashes, rough ground." },
       { Controls, "ControlPresets", "Best controls for each game", Kind::Check, 1, Aiming, nullptr, 0, 0, 0,
         "Aiming is only for gun games; the others use the stick. Off: the same for all." },
       { Controls, "AimSourceP1", "Player 1 aims with", Kind::Choice, 0, Aiming, kSources, 0, 0, 0,
@@ -129,9 +138,9 @@ namespace GameSettings
       { Controls, "", "Forget the gyro calibration", Kind::Forget, 0, Aiming, nullptr, 0, 0, 0,
         "For every controller, with all it has learned." },
       { Controls, "", "Match the game's own circle", Kind::Match, 0, Match, nullptr, 0, 0, 0,
-        "Do this while you are playing, not in a menu of the game. If its circle is not where you point." },
+        "Do this while you are playing, not in a menu of the game. If its circle is not where you point. Two players do it together." },
       { Controls, "", "Forget the match", Kind::Unmatch, 0, Matched, nullptr, 0, 0, 0,
-        "The game's circle follows as it came." },
+        "The built-in match counts again, if this game has one." },
       { Controls, "", "Joy-Cons", Kind::Split, 0, Pads, nullptr, 0, 0, 0,
         "A pair of Joy-Cons, or one for each player." },
       { Controls, "SplitPlayer1Left", "Player 1 has the", Kind::Choice, 0, Pads, kSides, 0, 0, 0,
@@ -232,14 +241,20 @@ namespace GameSettings
     bool Shown(const Setting &s, const Util::Config::Node &config, const Context &c)
     {
       const bool split = config[SplitKey(c)].ValueAsDefault<bool>(false);
+      const bool model2 = c.game && c.game->platform == Game::PLATFORM_MODEL2;
+      if (IsKey(s, "Transparency"))
+        return model2;
+      if (IsKey(s, "LowestResolution") || IsKey(s, "NoWhiteFlash"))   // the latter from the next start on, for Model 2
+        return !model2;
       if (IsKey(s, "Crosshairs") || IsKey(s, "AimSourceP2"))
         return c.gunGame;
       if (IsKey(s, "AimSourceP1"))
         return c.aimed || !GamePresets::Controls(config);     // without a gun it is the pointer of the menu
       if (s.kind == Kind::Match)
-        return c.match != nullptr;
+        return c.match[0] != nullptr;
       if (s.kind == Kind::Unmatch)
-        return c.match && config[c.match].ValueAsDefault<std::string>("none") != "none";
+        return (c.match[0] && config[c.match[0]].ValueAsDefault<std::string>("none") != "none") ||
+               (c.match[1] && config[c.match[1]].ValueAsDefault<std::string>("none") != "none");
       if (IsKey(s, "AimTarget"))
         return c.aimed;
       if (IsKey(s, "GyroSensitivity") || IsKey(s, "GyroSensitivityHandheld") ||
@@ -252,6 +267,8 @@ namespace GameSettings
         return (c.group == Driving || c.gunGame || (c.group != Shooting && c.group != GroupCount && ForTwo(c.group))) && split;
       if (IsKey(s, "SidewaysDriving"))
         return c.group == Driving;
+      if (IsKey(s, "Rumble"))
+        return c.wheel;
       if (IsKey(s, "MusicVolume"))
         return c.music;
       return true;
@@ -311,10 +328,15 @@ namespace GameSettings
       return "";
     }
 
-    // No game has all of these, so they can be on the same button
-    bool OnlyInSomeGames(Group group, int action)
+    // For this game, if it is known
+    bool InList(const Context &c, int action)
     {
-      return group == Driving && action >= View1 && action <= Music;
+      return Used(c.group, action) && (!c.game || GameButtons::InGame(*c.game, action));
+    }
+
+    std::string ButtonLabel(const Context &c, int action)
+    {
+      return c.game ? GameButtons::Label(*c.game, action) : Info(action).label;
     }
 
     uint64_t Load(const Util::Config::Node &config, const Context &c, int action)
@@ -349,8 +371,8 @@ namespace GameSettings
         return lines;
       for (int a = 0; a < ActionCount; a++)
       {
-        if (Used(context.group, a))
-          lines.push_back({ a, Info(a).label, ToText(Load(config, context, a), true), "Choose it, then press the button to use for it.", true });
+        if (InList(context, a))
+          lines.push_back({ a, ButtonLabel(context, a), ToText(Load(config, context, a), true), "Choose it, then press the button to use for it.", true });
       }
       lines.push_back({ kPreset, "Put all buttons back", "", "The buttons as they came.", true });
       return lines;
@@ -389,7 +411,15 @@ namespace GameSettings
       const bool on = !Bool(config, s);
       StoreBool(config, s.key, on);
       if (IsKey(s, "GraphicsPresets") || IsKey(s, "ControlPresets"))
+      {
         GamePresets::Turned(config, s.key, on);
+        if (IsKey(s, "ControlPresets") && !on)
+        {
+          // To Supermodel.ini as well
+          for (const char *key : { "AimSourceP1", "AimSourceP2" })
+            StoreInt(config, key, config[key].ValueAsDefault<int>(1));
+        }
+      }
       else if (IsKey(s, "WideScreen") && GamePresets::Graphics(config))
         GamePresets::Again(config);         // it decides the resolution, too
       break;
@@ -455,8 +485,11 @@ namespace GameSettings
     case Kind::Calibrate:
       break;                              // the menu does it, or the program in the game
     case Kind::Unmatch:
-      if (context.match)
-        SetText(context.match, "none", config);
+      for (const char *key : context.match)
+      {
+        if (key)
+          SetText(key, "none", config);
+      }
       break;
     }
     return s.effect;
@@ -470,13 +503,14 @@ namespace GameSettings
     Save(config, context, action, button);
     for (int a = 0; a < ActionCount; a++)
     {
-      if (a == action || !Used(context.group, a) || (OnlyInSomeGames(context.group, a) && OnlyInSomeGames(context.group, action)))
+      if (a == action || !Used(context.group, a) || MayShare(context.group, a, action))
         continue;
       const uint64_t other = Load(config, context, a);
       if (other & button)
       {
         Save(config, context, a, other & ~button);
-        note += (note.empty() ? "" : "\n") + ToText(button, true) + " no longer does: " + Info(a).label;
+        if (InList(context, a))
+          note += (note.empty() ? "" : "\n") + ToText(button, true) + " no longer does: " + ButtonLabel(context, a);
       }
     }
     return Pads;

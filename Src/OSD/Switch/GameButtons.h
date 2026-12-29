@@ -43,6 +43,12 @@ namespace GameButtons
   // The game has something for this action to do
   bool InGame(const Game &game, int action);
 
+  // What the action does in this game, in a word or two
+  std::string Label(const Game &game, int action);
+
+  // A game (or its variants) by the name of its ROM set
+  bool Is(const Game &game, const char *name);
+
   // Creates the settings with their presets (DefaultConfig)
   void AddSettings(Util::Config::Node *config);
 
@@ -55,6 +61,8 @@ namespace GameButtons
   // Buttons of an action held or newly pressed by a player
   bool Held(int player, int action);
   bool Pressed(int player, int action);
+  // The buttons for it as they are printed on the controller; empty: none
+  std::string ButtonText(int player, int action);
 
   // Centers a player's aim when the button for it is pressed. Not while - is
   // held, as - with L or R loads or saves a state.
@@ -64,8 +72,8 @@ namespace GameButtons
   void Apply(const Game &game, CInputs *inputs);
 
   /*
-   * L.A. Machineguns and The Ocean Hunter draw a circle of their own, and that
-   * is where the shots go. Should it not be where the player aims, two points
+   * L.A. Machineguns, The Ocean Hunter, Gunblade NY, Rail Chase 2 and Behind
+   * Enemy Lines draw a sight of their own, and that is where the shots go. Should it not be where the player aims, two points
    * tell how the game's circle follows the gun: at = start + gain * gun, both
    * from 0 to 1 over the picture. The gun is then turned so that it fits.
    */
@@ -74,19 +82,29 @@ namespace GameButtons
     bool on = false;
     float startX = 0.0f, gainX = 1.0f, startY = 0.0f, gainY = 1.0f;
   };
-  // The Lost World draws nothing where a player aims. L.A. Machineguns, The Ocean
-  // Hunter and Star Wars Trilogy have a circle of their own.
+  // The Lost World, Virtua Cop 1 and 2 and The House of the Dead draw nothing
+  // where a player aims. L.A. Machineguns, The Ocean Hunter, Star Wars Trilogy
+  // and the Model 2 games with a mounted gun have a sight of their own.
   bool NeedsCircle(const Game &game);
-  const char *MatchKey(const Game &game);           // its line in Supermodel.ini, null: none
+  // Its line in Supermodel.ini for a player, null: none
+  const char *MatchKey(const Game &game, int player);
   Match ReadMatch(const std::string &text);
+  // What this player has found, else what is known about the game
+  Match SavedMatch(const Game &game, int player, const Util::Config::Node &config);
   std::string MatchText(const Match &match);
-  // gun: the two points the gun was held at (the same for x and y); at: where
+  // For the log: "own match", "built in" or "as it comes"
+  const char *MatchFrom(const Game &game, int player, const Util::Config::Node &config);
+  // The sights of Rail Chase 2 and Behind Enemy Lines do not follow the gun in a
+  // straight line. This is known, and comes before a match: where such a game puts its sight for a
+  // gun at x, y. In all others that is x, y.
+  void Bend(const Game &game, int player, float &x, float &y);
+  // gun: the two points the gun was held at (x and y), after Bend(); at: where
   // the game's circle was then. False if that makes no sense.
-  bool SolveMatch(const float (&gun)[2], const float (&at)[2][2], Match &match);
-  void SetMatch(const Match &match);
+  bool SolveMatch(const float (&gun)[2][2], const float (&at)[2][2], Match &match);
+  void SetMatch(int player, const Match &match);
 
   // While matching: the gun stays at this point, and does not shoot
-  void HoldGun(bool hold, float x = 0.5f, float y = 0.5f);
+  void HoldGun(int player, bool hold, float x = 0.5f, float y = 0.5f);
   // Where the player aims, for our circle, in a game with an analog gun
   bool AimPoint(int player, float &x, float &y);
 

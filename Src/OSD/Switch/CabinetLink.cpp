@@ -17,6 +17,7 @@
 
 #include "CabinetLink.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 
@@ -106,11 +107,101 @@ bool CabinetLink::Exchange(int end, const uint8_t *mine, uint8_t *others, size_t
   return there;
 }
 
+void CabinetLink::SetBoard(int end, Board state)
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  End &me = m_ends[end];
+  if (state == Board::Linking || state == Board::Off)
+  {
+    me.arrived.clear();         // for the board as it was, and from it
+    m_ends[1 - end].arrived.clear();
+  }
+  me.board = state;
+  if (state != Board::Linked)
+    m_together = false;
+  if (state == Board::Off)
+    me.role = Role::None;
+  m_changed.notify_all();
+}
+
+void CabinetLink::Send(int end, const uint8_t *frame, size_t size)
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  End &other = m_ends[1 - end];
+  if (m_closed || other.board == Board::Off)
+    return;
+  if (other.arrived.size() >= kMostArrived)
+    other.arrived.pop_front();  // it does not look: the oldest is of no use any more
+  std::vector<uint8_t> bytes;
+  if (!m_spare.empty())
+  {
+    bytes.swap(m_spare.back());
+    m_spare.pop_back();
+  }
+  bytes.assign(frame, frame + size);
+  other.arrived.push_back(std::move(bytes));
+  m_changed.notify_all();
+}
+
+size_t CabinetLink::Receive(int end, uint8_t *frame, size_t most, bool wait)
+{
+  std::unique_lock<std::mutex> lock(m_mutex);
+  End &me = m_ends[end], &other = m_ends[1 - end];
+  if (me.arrived.empty() && wait)
+  {
+    // A board that links up answers nothing, but it looks at what it gets once
+    // per picture. That is worth waiting for: it may be what completes the link.
+    auto expected = [&] { return !m_closed && (other.board == Board::Linked || (other.board == Board::Linking && !other.arrived.empty())); };
+    const auto from = std::chrono::steady_clock::now();
+    int64_t waited = 0;
+    auto last = from;
+    while (me.arrived.empty() && expected() && waited < kPatienceMs)
+    {
+      m_changed.wait_for(lock, std::chrono::milliseconds(100));
+      const auto now = std::chrono::steady_clock::now();
+      if (!m_paused)
+        waited += std::chrono::duration_cast<std::chrono::milliseconds>(now - last).count();
+      last = now;
+    }
+    me.waitedNs += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
+    if (me.arrived.empty())
+      m_together = false;
+  }
+  if (me.arrived.empty())
+    return 0;
+  std::vector<uint8_t> bytes = std::move(me.arrived.front());
+  me.arrived.pop_front();
+  // The master tells that the link is complete. From here on it can wait for
+  // this board, and must not see it empty-handed and not linked for a moment.
+  if (me.board == Board::Linking && !bytes.empty() && bytes[0] == 0xfe)
+    me.board = Board::Linked;
+  const size_t size = std::min(bytes.size(), most);
+  memcpy(frame, bytes.data(), size);
+  if (m_spare.size() < 16)
+    m_spare.push_back(std::move(bytes));
+  if (me.arrived.empty())
+    m_changed.notify_all();     // the other one may wait for just that
+  return size;
+}
+
+void CabinetLink::InStep(int end)
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (m_closed || m_ends[0].board != Board::Linked || m_ends[1].board != Board::Linked)
+    return;
+  m_together = true;
+  if (end == 0)
+    m_frames++;
+}
+
 void CabinetLink::Leave(int end)
 {
   std::lock_guard<std::mutex> lock(m_mutex);
   End &me = m_ends[end], &other = m_ends[1 - end];
   me.waiting = me.met = me.in = false;
+  me.board = Board::Off;
+  me.arrived.clear();
+  me.role = Role::None;
   if (other.met)
   {
     // It was not told that they have met, so they have not: it goes on waiting

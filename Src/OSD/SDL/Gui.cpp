@@ -1431,6 +1431,13 @@ static void DrawCredits()
     ImGui::TextWrapped("Copyright 2003-2025 The Supermodel Team (Bart Trzynadlowski, Nik Henson, "
                        "Ian Curtis and contributors). supermodel3.com");
     ImGui::Unindent();
+#ifdef __SWITCH2__
+    ImGui::BulletText("MAME");
+    ImGui::Indent();
+    ImGui::TextWrapped("Supermodel's emulation of the Sega Model 2 is based on code of MAME by Olivier Galibert, "
+                       "R. Belmont, ElSemi, Ville Linde, Aaron Giles and others.");
+    ImGui::Unindent();
+#endif
     ImGui::BulletText("Libretro-Supermodel");
     ImGui::Indent();
     ImGui::TextWrapped("libretro and sgiannop/Libretro-Supermodel: modernized code base and the "
@@ -1449,6 +1456,9 @@ static void DrawCredits()
     ImGui::BulletText("SDL2, Mesa (OpenGL), glad");
     ImGui::BulletText("Dear ImGui by Omar Cornut");
     ImGui::BulletText("Musashi 68000 core by Karl Stenerud");
+#ifdef __SWITCH2__
+    ImGui::BulletText("ymfm by Aaron Giles (sound chip of the Model 2)");
+#endif
     ImGui::BulletText("zlib and minizip");
 #ifdef __SWITCH2__
     ImGui::BulletText("curl by Daniel Stenberg and others (updates)");
@@ -1461,7 +1471,7 @@ static void DrawCredits()
     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
     ImGui::TextWrapped("Free software distributed under the GNU General Public License, version 3 "
                        "or later, with no warranty. Its source code is available under the same license.");
-    ImGui::TextWrapped("Sega, Model 3 and the game titles are trademarks of their owners. No ROMs are "
+    ImGui::TextWrapped("Sega, Model 2, Model 3 and the game titles are trademarks of their owners. No ROMs are "
                        "included; use only games you own.");
 
 #ifndef __SWITCH2__
@@ -1517,6 +1527,16 @@ static const char* KindOfGame(const Game& game)
 {
     static const char* const names[] = { "Shooting", "Driving", "Fighting", "Soccer", "Brawler", "Twin sticks", "Fishing", "Skiing", "Handcar" };
     static_assert(sizeof(names) / sizeof(names[0]) == PadLayout::GroupCount, "one for each group");
+    // Those that are played with the controls of another kind
+    static const struct { const char *game, *kind; } own[] = {
+        { "airwlkrs", "Basketball" }, { "dynabb", "Baseball" }, { "dynabb97", "Baseball" }, { "hpyagu98", "Baseball" },
+        { "dynamcop", "Brawler" }, { "zerogun", "Shoot 'em up" }, { "pltkids", "Shoot 'em up" }, { "rascot2", "Horse racing" },
+        { "topskatr", "Skating" }, { "segawski", "Water skiing" }, { "skytargt", "Flying" }, { "desert", "Tank" }
+    };
+    for (const auto& o : own) {
+        if (GameButtons::Is(game, o.game))
+            return o.kind;
+    }
     const PadLayout::Group group = GameButtons::GroupOf(game);
     return group < PadLayout::GroupCount ? names[group] : "";
 }
@@ -1530,7 +1550,8 @@ static std::vector<std::string> Features(const Game& game)
         features.push_back(KindOfGame(game));
     if (game.inputs & (Game::INPUT_GUN1 | Game::INPUT_ANALOG_GUN1))
         features.push_back("Gyro aiming");
-    if (game.inputs & (Game::INPUT_GUN2 | Game::INPUT_ANALOG_GUN2 | Game::INPUT_FIGHTING | Game::INPUT_SOCCER | Game::INPUT_MAGTRUCK))
+    if (game.inputs & (Game::INPUT_GUN2 | Game::INPUT_ANALOG_GUN2 | Game::INPUT_FIGHTING | Game::INPUT_SOCCER | Game::INPUT_MAGTRUCK) &&
+        group != PadLayout::Driving && group != PadLayout::Ski)
         features.push_back("2 players");
     if (GameShare::CanLink(game))
         features.push_back("GameShare");
@@ -1691,7 +1712,7 @@ static void DrawGameList(const std::map<std::string, Game>& games, const std::se
         ImGui::TextWrapped("%s", under->title.c_str());
         ImGui::PopFont();
         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.8f);
-        for (const std::string& about : { under->version, AboutGame(*under) + "  -  Step " + under->stepping })
+        for (const std::string& about : { under->version, AboutGame(*under) + "  -  " + under->HardwareName() })
             if (!about.empty())
                 ImGui::TextDisabled("%s", about.c_str());
         const ImVec2 at = ImGui::GetCursorScreenPos();

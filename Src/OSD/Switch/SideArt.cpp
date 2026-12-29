@@ -144,7 +144,7 @@ namespace SideArt
     // "Sega Model 3 - Dirt Devils (Bezel)" -> "Dirt Devils"
     std::string OnlyTitle(std::string name)
     {
-      for (const char *word : { "sega model 3", "model 3", "bezel", "overlay" })
+      for (const char *word : { "sega model 3", "model 3", "sega model 2", "model 2", "bezel", "overlay" })
       {
         const size_t at = Lower(name).find(word);
         if (at != std::string::npos)

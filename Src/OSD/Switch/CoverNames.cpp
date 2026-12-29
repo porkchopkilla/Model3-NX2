@@ -131,6 +131,12 @@ namespace CoverNames
       { "Star Wars Trilogy", "swtrilgy" },
       { "Lost World Jurassic Park", "lostwsga" },
       { "Jurassic Park The Lost World", "lostwsga" },
+      // Model 2
+      { "Virtual On", "von" }, { "Virtual On Cyber Troopers", "von" }, { "Cyber Troopers Virtual On Operation Moongate", "von" },
+      { "House of the Dead", "hotd" }, { "Sega Rally", "srallyc" }, { "Sega Rally Championship 95", "srallyc" },
+      { "Sonic the Fighters", "sfight" }, { "Sonic Championship", "schamp" }, { "Indianapolis 500", "indy500" }, { "Indy 500", "indy500" },
+      { "Dynamite Deka 2", "dyndeka2" }, { "Manx TT", "manxtt" }, { "Manx TT Super Bike", "manxtt" }, { "Gunblade N.Y.", "gunblade" },
+      { "Sega Touring Car", "stcc" }, { "Last Bronx Tokyo Bangaichi", "lastbrnxj" }, { "Waverunner", "waverunr" }, { "Overrev", "overrev" },
     };
 
     // Short names, and names as they are written in sets of bezels
@@ -152,12 +158,27 @@ namespace CoverNames
       { "VS2 99", "vs299" }, { "VS2 99ed", "vs299" }, { "Virtua Striker 2 99ed", "vs299" }, { "VS2 99.1", "vs2v991" },
     };
 
+    // The same for the Model 2 games
+    const Alias kShort2[] =
+    {
+      { "Daytona", "daytona" }, { "Daytona USA", "daytona" }, { "VF2", "vf2" }, { "VC", "vcop" }, { "VCop", "vcop" }, { "VC2", "vcop2" }, { "VCop 2", "vcop2" },
+      { "FV", "fvipers" }, { "HOTD", "hotd" }, { "House of the Dead", "hotd" }, { "Virtual On", "von" }, { "Cyber Troopers", "von" }, { "Cyber Troopers Virtual On", "von" },
+      { "Sega Rally", "srallyc" }, { "Sega Rally Championship", "srallyc" }, { "Sega Rally 1995", "srallyc" }, { "Indy 500", "indy500" }, { "Manx TT", "manxtt" },
+      { "Motor Raid", "motoraid" }, { "MotorRaid", "motoraid" }, { "STCC", "stcc" }, { "Sega Touring Car", "stcc" }, { "Gunblade", "gunblade" }, { "Gunblade New York", "gunblade" },
+      { "Sonic the Fighters", "schamp" }, { "Sonic Championship", "schamp" }, { "Dynamite Deka 2", "dynamcop" }, { "Dynamite Cop 2", "dynamcop" }, { "DOA", "doa" }, { "BEL", "bel" },
+      { "Virtua Striker 1", "vstriker" }, { "Ski Super G", "skisuprg" }, { "Water Ski", "segawski" },
+      // as they are written in handsome_van's set
+      { "dynaCOP", "dynamcop" }, { "dynbase97", "dynabb97" }, { "lostbronx", "lastbrnx" }, { "manxx", "manxtt" }, { "railchs2", "rchase2" },
+      { "segaGT24", "sgt24h" }, { "Super GT", "sgt24h" }, { "segaGski", "skisuprg" }, { "segatourcc", "stcc" }, { "sonicchamp", "schamp" },
+      { "topsktr", "topskatr" }, { "wavrunr", "waverunr" },
+    };
+
     // Whose artwork still fits, for a game that has none and no parent with any
     struct Relative { const char *set, *other; };
-    const Relative kRelatives[] = { { "bassdx", "getbass" }, { "vs2v991", "vs299" }, { "vs298", "vs2" }, { "spikeofe", "spikeout" } };
+    const Relative kRelatives[] = { { "bassdx", "getbass" }, { "vs2v991", "vs299" }, { "vs298", "vs2" }, { "spikeofe", "spikeout" }, { "dynabb", "dynabb97" } };
 
-    // Games that are not Model 3 games, with a name much like one
-    const char *const kOthers[] = { "Star Wars Arcade", "Virtual On", "Cyber Troopers Virtual On", "Virtual On Force", "Virtual On Marz" };
+    // Games of other machines, with a name much like one that is here
+    const char *const kOthers[] = { "Star Wars Arcade", "Virtual On Force", "Virtual On Marz" };
 
     // How well the name of a file fits a title: 1 is the same, 0 not at all. A
     // number that only one of the two has makes it another game: Daytona USA is
@@ -346,16 +367,30 @@ namespace CoverNames
     const std::string joined = Joined(Words(WithoutBrackets(name)));
     if (joined.empty())
       return 0;
-    for (const Alias &a : kShort)
-    {
-      if (Joined(Words(a.title)) == joined)
-        sets.push_back(a.set);
-    }
+    const auto shortNames = [&](const auto &list) {
+      for (const Alias &a : list)
+      {
+        if (Joined(Words(a.title)) == joined)
+          sets.push_back(a.set);
+      }
+    };
+    // "Virtual On" is either machine's
+    if (game.platform == Game::PLATFORM_MODEL2)
+      shortNames(kShort2);
+    else
+      shortNames(kShort);
     if (sets.empty())
       sets = SetsFor(name, games, { game.name });
 
     const Game *parent = find(game.parent);
     int best = 0;
+    // The name of the set itself comes before any title: next to a "Virtual On"
+    // for the Model 3 game, von is the older one's
+    const std::string plain = Lower(WithoutBrackets(name));
+    if (plain == game.name)
+      best = 6;
+    else if (parent && plain == parent->name && parent->title == game.title)
+      best = 5;
     for (const std::string &set : sets)
     {
       const Game *shown = find(set);

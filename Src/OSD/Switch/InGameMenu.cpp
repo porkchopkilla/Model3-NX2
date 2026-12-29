@@ -32,6 +32,7 @@
 #include "Game.h"
 #include "Themes.h"
 #include "ControlsScreen.h"
+#include "GameButtons.h"
 #endif
 #include "Pkgs/imgui/imgui.h"
 #include "Pkgs/imgui/imgui_impl_opengl3.h"
@@ -845,7 +846,7 @@ namespace InGameMenu
       if (s_listen == Listen::Release || s_listen == Listen::Press)
       {
         const int seconds = (kListenUpdates - (s_listen == Listen::Press ? s_listenUpdates : 0) + 59) / 60;
-        about = std::string("Press the button for: ") + PadLayout::Info(s_listenAction).label + "\nNothing changes if you wait " + std::to_string(seconds) + " s.";
+        about = std::string("Press the button for: ") + (s_context.game ? GameButtons::Label(*s_context.game, s_listenAction) : PadLayout::Info(s_listenAction).label) + "\nNothing changes if you wait " + std::to_string(seconds) + " s.";
         colour = Themes::Get(Themes::Colour::Warn);
       }
       else if (!s_note.empty())

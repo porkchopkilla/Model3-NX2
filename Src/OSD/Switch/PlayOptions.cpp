@@ -177,7 +177,7 @@ namespace PlayOptions
       Check(config, "WideScreen", "Widescreen", false, "Shows more of the 3D scene at the sides. Some games leave gaps there. More work for the graphics chip.");
       Check(config, "WideBackground", "Stretch the background in widescreen", false, "Stretches the 2D background to the full width.");
       Check(config, "Stretch", "Stretch the picture to 16:9", false, "Fills the screen without black bars. Everything gets wider.");
-      Check(config, "NoWhiteFlash", "No white flashes", false, "Keeps the last picture where a game turns the screen white between scenes.");
+      Check(config, "NoWhiteFlash", "No white flashes", false, "Keeps the last picture where a game turns the screen white between scenes. In Virtua Cop 2: no flash when you shoot.");
 
       Rows::Heading("Crosshairs");
       static const Choice who[] = { { 0, "None" }, { 1, "Player 1" }, { 2, "Player 2" }, { 3, "Both" } };
@@ -190,7 +190,13 @@ namespace PlayOptions
           config.Set("CrosshairStyle", std::string(chosen == 1 && !s_reset ? "bmp" : "vector"));
       }
 
-      Rows::Heading("3D engine");
+      Rows::Heading("Model 2 games");
+      static const Choice seeThrough[] = { { 0, "Fine dots" }, { 1, "Dots, as on the arcade screen" }, { 2, "Smooth" } };
+      Choose(config, "Transparency", "See-through surfaces", 0, seeThrough, "Model 2 draws every other pixel of glass and shadows. Smooth mixes the colors instead.");
+      Check(config, "Model2Quads", "Four-sided polygons", true, "As the hardware draws them. Off: two triangles each, a little less work, but textures can bend.");
+      Check(config, "HighLevelGeometrizer", "Fast geometry", true, "Off: runs the program of the geometry chips. Much slower, only a test if 3D objects are wrong.");
+
+      Rows::Heading("3D engine of the Model 3 games");
       {
         static const Choice engines[] = { { 1, "New" }, { 0, "Old (not tested on Switch 2)" } };
         const int chosen = Combo("New3DEngine", "Engine", newEngine, engines,
@@ -212,7 +218,7 @@ namespace PlayOptions
       Rows::Heading("Emulation");
       {
         static const Choice boards[] = { { 0, "As each game's board" }, { 66, "66 MHz (Step 1.0)" }, { 100, "100 MHz (Step 1.5)" }, { 166, "166 MHz (Step 2.x)" } };
-        const int chosen = Combo("PowerPCFrequency", "Speed of the emulated processor", int(config["PowerPCFrequency"].ValueAsDefault<unsigned>(0)), boards,
+        const int chosen = Combo("PowerPCFrequency", "Speed of the emulated processor (Model 3)", int(config["PowerPCFrequency"].ValueAsDefault<unsigned>(0)), boards,
           "Step 1.0: Virtua Fighter 3, Scud Race. Step 1.5: Le Mans 24. Step 2: Daytona 2, Sega Rally 2. Another speed can make a game slow down or behave strangely.");
         if (chosen >= 0 || s_reset)
           config.Set("PowerPCFrequency", unsigned(s_reset ? 0 : chosen));

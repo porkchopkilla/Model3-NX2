@@ -15,7 +15,9 @@ struct ROM
     uint32_t offset;
     uint64_t value;
     unsigned bits;
-    
+    bool has_expected = false;    // expected is what must be there without the patch
+    uint64_t expected = 0;
+
     BigEndianPatch(uint32_t o, uint64_t v, unsigned b)
       : offset(o),
         value(v),
@@ -28,6 +30,9 @@ struct ROM
   size_t size = 0;
   
   void CopyTo(uint8_t *dest, size_t dest_size, bool apply_patches = true) const;
+
+  // Reads a big endian value from the unpatched ROM. False if it is out of range.
+  bool Read(uint64_t *value, uint32_t offset, unsigned bits) const;
 };
   
 struct ROMSet

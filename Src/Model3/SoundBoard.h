@@ -31,6 +31,7 @@
 #include "Types.h"
 #include "CPU/Bus.h"
 #include "Model3/DSB.h"
+#include <functional>
 
 /*
  * CSoundBoard:
@@ -83,6 +84,15 @@ public:
 	 *		data	Byte to write to MIDI port.
 	 */
 	void WriteMIDIPort(UINT8 data);
+
+	/*
+	 * SetMIDIOutCallback(callback):
+	 *
+	 * Receives the SCSP's MIDI output (Model 2: the main board's UART), in the
+	 * thread that runs the sound board. With none, the output is discarded
+	 * (Model 3).
+	 */
+	void SetMIDIOutCallback(std::function<void(UINT8)> callback);
 
 	/*
 	 * SaveState(SaveState):
@@ -184,6 +194,9 @@ private:
 	
 	// Config
 	const Util::Config::Node &m_config;
+
+	// The SCSP's MIDI output's receiver (none: discarded)
+	std::function<void(UINT8)> m_midiOutCallback;
 
 	// Digital Sound Board
 	CDSB		*DSB;

@@ -897,6 +897,8 @@ namespace SwitchAim
   void Center(int player) { CenterNow(player, false); }
   void Shot(int player) { CenterNow(player, true); }
 
+  int Source(int player) { return s_settings.source[player]; }
+
   bool NeedsTarget(int player)
   {
     return s_settings.source[player] == Gyro && !InHandheld(player);

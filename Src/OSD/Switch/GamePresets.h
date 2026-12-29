@@ -23,7 +23,8 @@
  *   does not carry over to the others.
  *
  * They only change the settings of the running game. The player's own stay in
- * Supermodel.ini as they are, and are used when the switch is off.
+ * Supermodel.ini as they are, and are used when the switch is off. Only how the
+ * players aim is taken along when that one is turned off, see KeepAim().
  */
 
 #ifndef INCLUDED_GAMEPRESETS_H
@@ -57,6 +58,11 @@ namespace GamePresets
   // A switch was turned during the game, and has its new value already
   void Turned(Util::Config::Node &config, const std::string &key, bool on);
   void Again(Util::Config::Node &config);     // the presets once more
+  // The switch for the controls has been turned off: everybody goes on aiming
+  // in the way they do in gun games now. (It once brought back whatever had been
+  // set long before, without a word. Player 2 was left with the stick that way,
+  // and was no longer asked to shoot at the target.)
+  void KeepAim(Util::Config::Node &config);
   // Whether the game that was started gets our aim circle. The game alone decides:
   // there is no setting for it.
   bool Circle();

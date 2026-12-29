@@ -507,7 +507,8 @@ void CSimNetBoard::RunFrame(void)
 				memcpy(segments + 2 * m_segmentSize, segments, m_segmentSize);
 			else
 			{
-				ErrorLog("the link to the other cabinet is broken");
+				if (!m_link->Closed())				// (at the end of the session it is nothing to report)
+					ErrorLog("the link to the other cabinet is broken");
 				m_link->Leave(m_linkEnd);
 				m_state = State::error;
 				if (m_gameType == GameType::one)

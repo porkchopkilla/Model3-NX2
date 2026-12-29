@@ -1955,6 +1955,16 @@ void CNew3D::RenderViewport(UINT32 addr)
 		// Set up coordinate system and base matrix
 		InitMatrixStack(matrixBase, vpnode[0x15] & 0xFFF, m_modelMat);
 
+		// Virtua Fighter 3 draws while it starts, before its matrices are in memory. That garbage makes it start slowly
+		// (from Supermodel; the test is by the bits, as this file is compiled with fast math)
+		const auto subnormal = [](float f) {
+			const uint32_t bits = Util::FloatAsInt32(f);
+			return !(bits & 0x7F800000) && (bits & 0x007FFFFF);
+		};
+		if (subnormal(m_modelMat.currentMatrix[0]) && subnormal(m_modelMat.currentMatrix[1]) && subnormal(m_modelMat.currentMatrix[2])) {
+			vpDisabled = true;
+		}
+
 		// Descend down the node link. Need to start with a culling node because that defines our culling radius.
 		// (Official Supermodel now descends any node here, for the PRO-1000 demos; Model 3 games then
 		// render garbage, e.g. Daytona 2 Power Edition: 10000 draws and 1M vertices per frame.)

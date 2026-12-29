@@ -31,6 +31,8 @@ nul
 *.md
 !Docs/**/*.md
 !/README.md
+!/COMPATIBILITY.md
+!/TROUBLESHOOTING.md
 !/GAMESHARE.md
 !/CHANGELOG.md
 !/CONTRIBUTING.md

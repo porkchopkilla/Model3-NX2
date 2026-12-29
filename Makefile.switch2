@@ -30,7 +30,7 @@ include $(DEVKITPRO)/libounce/switch2_rules
 #---------------------------------------------------------------------------------
 APP_TITLE   := Model3NX2
 APP_AUTHOR  := porkchopkiller
-APP_VERSION := 1.0.0
+APP_VERSION := 1.3.2
 ICON        := $(firstword $(wildcard Switch2/icon.jpg) $(LIBNX)/default_icon.jpg)
 
 BUILD       := build/switch2
@@ -145,6 +145,7 @@ SOURCES_CXX := \
 	Src/OSD/Switch/ControllerTab.cpp \
 	Src/OSD/Switch/ButtonsTab.cpp \
 	Src/OSD/Switch/SwitchPads.cpp \
+	Src/OSD/Switch/Rumble.cpp \
 	Src/OSD/Switch/GameButtons.cpp \
 	Src/OSD/Switch/GameSettings.cpp \
 	Src/OSD/Switch/ControllerScreen.cpp \
@@ -153,6 +154,7 @@ SOURCES_CXX := \
 	Src/OSD/Switch/CoverNames.cpp \
 	Src/OSD/Switch/SidePicture.cpp \
 	Src/OSD/Switch/SideArt.cpp \
+	Src/OSD/Switch/SightMatch.cpp \
 	Src/OSD/Switch/SwitchDisplay.cpp \
 	Src/OSD/Switch/DockedBoost.cpp \
 	Src/OSD/Switch/PlayOptions.cpp \
@@ -170,9 +172,35 @@ SOURCES_CXX := \
 	Src/OSD/Switch/RomScreen.cpp \
 	Src/Network/SimNetBoard.cpp \
 	Src/OSD/Switch/CabinetLink.cpp \
+	Src/OSD/Switch/Model2Cabinet.cpp \
 	Src/OSD/Switch/GameShare.cpp \
 	Src/OSD/Switch/GuestConsole.cpp \
 	Src/OSD/Switch/GuestScreen.cpp
+
+# Sega Model 2, from Supermodel (see Src/Model2/Model2.h)
+MODEL2_CXX := \
+	Src/Model2/Model2.cpp \
+	Src/Model2/Model2Comm.cpp \
+	Src/Model2/Model2Video.cpp \
+	Src/Model2/Sega315_5838.cpp \
+	Src/Model1/Model1Geometry.cpp \
+	Src/Model1/Model1SoundBoard.cpp \
+	Src/Model1/Model1Tilemap.cpp \
+	Src/Model1/YM3438.cpp \
+	Src/CPU/I960/I960.cpp \
+	Src/CPU/I960/I960Disasm.cpp \
+	Src/CPU/MB86233/MB86233.cpp \
+	Src/CPU/MB86233/MB86233Disasm.cpp \
+	Src/CPU/MB86235/MB86235.cpp \
+	Src/CPU/MB86235/MB86235Disasm.cpp \
+	Src/CPU/SHARC/SHARC.cpp \
+	Src/CPU/SHARC/SHARCDisasm.cpp \
+	Src/Graphics/Model1Render.cpp \
+	Src/Sound/MultiPCM.cpp \
+	Src/Pkgs/ymfm/ymfm_opn.cpp \
+	Src/Pkgs/ymfm/ymfm_adpcm.cpp \
+	Src/Pkgs/ymfm/ymfm_ssg.cpp
+SOURCES_CXX += $(MODEL2_CXX)
 
 ifneq ($(strip $(NO_JIT)),1)
 SOURCES_CXX += Src/CPU/PowerPC/Jit/JitArm64.cpp
@@ -185,6 +213,7 @@ GUEST_CXX := \
 	Src/OSD/Switch/GuestCopy.cpp \
 	Src/OSD/Switch/CabinetLink.cpp \
 	Src/OSD/Switch/GameButtons.cpp \
+	Src/OSD/Switch/Model2Cabinet.cpp \
 	Src/OSD/Switch/SwitchGL.cpp \
 	Src/OSD/Switch/SwitchProfile.cpp \
 	Src/OSD/SDL/Audio.cpp \
@@ -192,8 +221,8 @@ GUEST_CXX := \
 	Src/OSD/Outputs.cpp \
 	Src/BlockFile.cpp \
 	Src/ROMSet.cpp \
-	$(filter Src/CPU/% Src/Model1/% Src/Model3/% Src/Network/% Src/Sound/% Src/Inputs/% Src/Util/%,$(SOURCES_CXX)) \
-	$(filter Src/Graphics/%,$(SOURCES_CXX)) \
+	$(filter Src/CPU/% Src/Graphics/% Src/Inputs/% Src/Model1/% Src/Model2/% Src/Model3/% Src/Network/% Src/Sound/% Src/Util/%,$(SOURCES_CXX)) \
+	$(filter Src/Pkgs/ymfm/%,$(SOURCES_CXX)) \
 	Src/Pkgs/tinyxml2.cpp
 GUEST_C := $(filter Src/CPU/%,$(SOURCES_C)) Src/OSD/Switch/SwitchJit.c Src/OSD/Switch/glad/src/gl.c
 GUEST_OFILES := $(GUEST_C:%.c=$(BUILD)/obj/%.o) $(GUEST_CXX:%.cpp=$(BUILD)/obj/%.o)
@@ -337,6 +366,10 @@ $(BUILD)/obj/%.o: %.cpp
 	@echo $<
 	@$(CXX) -MMD -MP $(CXXFLAGS) -c $< -o $@
 	@$(OBJCOPY) --redefine-sym atexit=ProgramAtExit $@
+
+# The processors of the Model 2 need exact arithmetic (infinities, NaNs, no
+# products and sums made into one)
+$(MODEL2_CXX:%.cpp=$(BUILD)/obj/%.o): CXXFLAGS += -fno-fast-math -ffp-contract=off
 
 $(BUILD)/stay/%.o: %.c
 	@mkdir -p $(dir $@)

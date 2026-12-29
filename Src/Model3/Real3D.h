@@ -497,7 +497,7 @@ private:
           uint32_t pingPongAndUpdateMemSize;    // in 32bit words
           uint32_t unused;
       };
-  } m_configRegisters;
+  } m_configRegisters = {};
 
   
   // Read-only snapshots

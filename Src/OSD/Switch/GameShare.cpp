@@ -24,11 +24,13 @@
 #include "GuestConsole.h"
 #include "GuestCopy.h"
 #include "Handover.h"
+#include "Model2Cabinet.h"
 #include "SideArt.h"
 #include "SwitchPads.h"
 #include "Rows.h"
 #include "Themes.h"
 #include "Game.h"
+#include "Model2/Model2.h"
 #include "OSD/Logger.h"
 #include "Pkgs/imgui/imgui.h"
 
@@ -39,6 +41,7 @@
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <vector>
 
 namespace GameShare
@@ -56,6 +59,13 @@ namespace GameShare
     bool s_paused = false;
     bool s_wasConnected = false, s_wasLinked = false, s_toldFailed = false;
     int s_frames = 0;
+
+    // A Model 2 game's first cabinet
+    CModel2 *s_model2 = nullptr;
+    std::unique_ptr<Model2Cabinet> s_cabinet;
+    int s_apart = 0;                    // frames for which the two could have linked up
+    int s_quietUntil = 0;               // no more advice before this frame
+    bool s_toldSteps = false, s_toldApart = false;
 
     constexpr float kScale3D = 0.5f;    // of 1280x720, for the other console
 
@@ -313,7 +323,9 @@ namespace GameShare
 
   bool CanLink(const Game &game)
   {
-    return game.netboard_present && game.stepping != "1.0" &&
+    if (game.platform == Game::PLATFORM_MODEL2)
+      return Model2Cabinet::CanLink(game);
+    return game.platform == Game::PLATFORM_MODEL3 && game.netboard_present && game.stepping != "1.0" &&
            LibretroNvramSettings::GetSettingInfo(&game, LibretroNvramSettings::Setting::LinkMode) != nullptr;
   }
 
@@ -326,9 +338,9 @@ namespace GameShare
   {
     bool on = config[kSetting].ValueAsDefault<bool>(false);
     const bool can = GuestConsole::Supported();
-    // The names are those of the games in which two cabinets could be linked
+    // (COMPATIBILITY.md has all the games in which two cabinets can be linked)
     const char *text = !can ? "This build was made with a libounce that is too old for it. Update the Switch 2 devkit, then build again." :
-      on ? "Daytona USA 2, Scud Race, Sega Rally 2, Dirt Devils, Le Mans 24, Harley-Davidson, Ski Champ, Spikeout and Virtual-On ask for a second Switch before they start. "
+      on ? "The racing games, Manx TT, Motor Raid, Spikeout and Virtual-On ask for a second Switch before they start. "
            "With one, both pictures are 720p. Start Model3NX2 from a game that has GameShare itself." :
            "Two Switches as two linked cabinets, each with its own screen. The second one needs neither the game nor homebrew.";
     ImGui::BeginDisabled(!can);
@@ -337,12 +349,12 @@ namespace GameShare
     ImGui::EndDisabled();
   }
 
-  void Prepare()
+  void Prepare(const Game &game)
   {
     if (!GuestConsole::Supported())
       return;
     Handover::GameShareUsed();
-    const char *problem = guest_copy_prepare();
+    const char *problem = game.platform == Game::PLATFORM_MODEL3 ? guest_copy_prepare() : nullptr;
     s_noCopy = problem ? problem : "";
     s_prepared = true;
   }
@@ -384,7 +396,10 @@ namespace GameShare
           continue;                     // back to the instructions
         if (outcome == GuestConsole::Outcome::Cancelled)
           problem = "The system did not give back everything after the search.";
-        problem += "\n\nModel3NX2 has to be started from a game that has GameShare itself, such as Orbitals: hold R while "
+        if (outcome == GuestConsole::Outcome::NoWireless)
+          problem += "\n\nYou can also play alone now.";
+        else
+          problem += "\n\nModel3NX2 has to be started from a game that has GameShare itself, such as Orbitals: hold R while "
                    "you start that game. From other games, or from the Album, it is not expected to work.\n\n"
                    "You can play alone now. Log/Supermodel.log on the SD card has the details.";
         if (!clean)
@@ -406,8 +421,8 @@ namespace GameShare
       s_phase = Phase::Invited;
       s_link = new CabinetLink;
       CabinetLink::Use(s_link, 0);
-      s_paused = s_wasConnected = s_wasLinked = s_toldFailed = false;
-      s_frames = 0;
+      s_paused = s_wasConnected = s_wasLinked = s_toldFailed = s_toldSteps = s_toldApart = false;
+      s_frames = s_apart = s_quietUntil = 0;
       // While the game loads, the other player sees the buttons. Wait a moment
       // for the controller.
       for (int i = 0; i < 40 && !s_guestPad; i++)
@@ -466,35 +481,57 @@ namespace GameShare
     return false;
   }
 
-  bool GiveCabinet(const Game &game, const std::string &file, const std::string &copy)
+  std::string GiveCabinets(const Game &game, const std::string &folder)
   {
+    const std::string alone = folder + game.name + ".nv";
     if (s_phase != Phase::Loading)
-      return false;
+      return alone;
     std::vector<uint8_t> data;
     {
-      std::ifstream in(file, std::ios::binary);
+      std::ifstream in(alone, std::ios::binary);
       data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     }
-    const CabinetSetup::Result result = CabinetSetup::Apply(game, data, Place(1));
-    bool fine = result != CabinetSetup::Result::BadFile && result != CabinetSetup::Result::NotNeeded;
-    if (fine)
-    {
-      std::ofstream out(copy, std::ios::binary | std::ios::trunc);
+    auto write = [&data](const std::string &file) {
+      std::ofstream out(file, std::ios::binary | std::ios::trunc);
       out.write(reinterpret_cast<const char *>(data.data()), std::streamsize(data.size()));
       out.close();
-      fine = !out.fail();
+      return !out.fail();
+    };
+
+    if (game.platform == Game::PLATFORM_MODEL2)
+    {
+      const std::string files[2] = { folder + "GameShare/" + game.name + "-1.nv", folder + "GameShare/" + game.name + "-2.nv" };
+      for (const std::string &file : files)
+      {
+        if (std::ifstream(file) || data.empty())
+          continue;                     // kept from last time, or the game makes them
+        if (!write(file))
+          ErrorLog("GameShare: '%s' could not be written", file.c_str());
+      }
+      guest_copy_nvram(files[1].c_str());
+      return files[0];
     }
+
+    const std::string copy = folder + "GameShare/" + game.name + ".nv";
+    const CabinetSetup::Result result = CabinetSetup::Apply(game, data, Place(1));
+    const bool fine = result != CabinetSetup::Result::BadFile && result != CabinetSetup::Result::NotNeeded && write(copy);
     if (!fine)
-      ErrorLog("GameShare: no settings for the second cabinet ('%s' from '%s')", copy.c_str(), file.c_str());
+      ErrorLog("GameShare: no settings for the second cabinet ('%s' from '%s')", copy.c_str(), alone.c_str());
     guest_copy_nvram(copy.c_str());
-    return fine;
+    return alone;
   }
 
-  void Go(const Util::Config::Node &config)
+  void Go(const Util::Config::Node &config, IEmulator *emulator)
   {
     if (s_phase != Phase::Loading)
       return;
     SendArt(config);
+    s_model2 = dynamic_cast<CModel2 *>(emulator);
+    if (s_model2)
+    {
+      s_cabinet.reset(new Model2Cabinet(s_model2, 0));
+      s_cabinet->Start();
+    }
     s_phase = Phase::Playing;
     guest_copy_go();
     InfoLog("GameShare: both cabinets are on");
@@ -510,15 +547,82 @@ namespace GameShare
     GuestConsole::Dim(paused);
   }
 
-  std::string Update(const Util::Config::Node &config)
+  namespace
+  {
+    const char *RoleName(int cabinet)
+    {
+      switch (s_link->GetRole(cabinet))
+      {
+      case CabinetLink::Role::Master: return "MASTER";
+      case CabinetLink::Role::Slave:  return "SLAVE";
+      default:                        return "not linked";
+      }
+    }
+
+    // The two cabinets of a Model 2 game: sets them up, and tells the players
+    // if they have to do something
+    std::string UpdateModel2(bool test, int &seconds)
+    {
+      if (s_cabinet->Frame())
+      {
+        s_model2->PauseThreads();
+        s_model2->Reset();
+        s_model2->ResumeThreads();
+      }
+      if (s_frames % 600 == 0)
+        InfoLog("GameShare: as their games see it, cabinet 1 is %s, cabinet 2 is %s", RoleName(0), RoleName(1));
+      if (s_link->Together())
+      {
+        s_apart = 0;
+        return "";
+      }
+      const int first = s_cabinet->GetState(), second = guest_copy_cabinet();
+      if (first == Model2Cabinet::Working || second == Model2Cabinet::Working)
+      {
+        s_apart = 0;
+        return "";
+      }
+      s_apart++;
+      if (s_frames < s_quietUntil)
+        return "";
+      const Game &game = s_model2->GetGame();
+      const std::string steps = std::string("Test menu, on both consoles: click the right stick.\n") + Model2Cabinet::Steps(game) + ".\nThen leave the menu with EXIT. It is kept for the next time.";
+      constexpr int kSecond = 60, kSoon = 5 * kSecond, kLate = 75 * kSecond;
+      if ((first == Model2Cabinet::ByHand || second == Model2Cabinet::ByHand) && ((!s_toldSteps && s_apart > kSoon) || test))
+      {
+        s_toldSteps = true;
+        s_quietUntil = s_frames + 25 * kSecond;
+        seconds = 25;
+        return "These two cabinets have to be linked by hand, once.\n" + steps;
+      }
+      if (!s_wasLinked && !s_toldApart && s_apart > kLate)
+      {
+        s_toldApart = true;
+        s_quietUntil = s_frames + 20 * kSecond;
+        seconds = 20;
+        InfoLog("GameShare: not linked after %d seconds: cabinet 1 is %s, cabinet 2 is %s", s_apart / kSecond, RoleName(0), RoleName(1));
+        return "The two cabinets have not found each other yet.\n" + steps;
+      }
+      return "";
+    }
+  }
+
+  std::string Update(const Util::Config::Node &config, bool test, int &seconds)
   {
     if (s_phase != Phase::Playing)
       return "";
+    seconds = 6;
     s_frames++;
     SendArt(config);                    // changed in the pause menu
     if (s_frames % 600 == 0)
       InfoLog("GameShare: %s, %u frames together, waited for the other cabinet %.1f ms per frame", s_link->Together() ? "linked" : "not linked",
               s_link->Frames(), s_link->TakeWaited(0) / 600.0f);
+    if (s_model2 && !s_paused)
+    {
+      const std::string news = UpdateModel2(test, seconds);
+      if (!news.empty())
+        return news;
+    }
     const int state = guest_copy_state();
     if ((state == GuestFailed || state == GuestStopped) && !s_toldFailed)
     {
@@ -551,6 +655,10 @@ namespace GameShare
       InfoLog("GameShare: ending the second cabinet");
       s_link->Close();
     }
+    if (s_cabinet)
+      s_cabinet->Report();
+    s_cabinet.reset();
+    s_model2 = nullptr;
     if (s_phase != Phase::Off || s_prepared)
       guest_copy_stop();
     s_prepared = false;

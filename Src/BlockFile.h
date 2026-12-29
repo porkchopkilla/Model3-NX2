@@ -65,19 +65,15 @@ public:
   /*
    * Read(value):
    *
-   * Reads a bool value from the current file position.
+   * Reads a bool value from the current file position. (There is no
+   * Read(bool *): a bool array would go to it, not to Read(T &), and only
+   * its first element would be read.)
    *
    * Parameters:
    *    value   Bool to read to.
    *
    * Returns:
    *    Number of bytes read. If not 1, an error occurred.
-   */
-  virtual unsigned Read(bool *value);
-  /*
-   * Read(value):
-   *
-   * Reads a bool value from the current file position.
    */
   unsigned Read(bool& value);
 
@@ -95,6 +91,7 @@ public:
   template<typename T>
   unsigned Read(T& value)
   {
+      static_assert(!std::is_pointer<T>::value, "Read() would read the pointer itself: use Read(data, numBytes)");
       return Read(static_cast<void*>(&value), static_cast<uint32_t>(sizeof(value)));
   }
   
@@ -158,6 +155,7 @@ public:
   void Write(const T& value)
   {
     static_assert(std::is_trivially_copyable<T>::value, "Write() only supports POD / trivially copyable types");
+    static_assert(!std::is_pointer<T>::value, "Write() would write the pointer itself: use Write(data, numBytes)");
     Write(static_cast<const void*>(&value), static_cast<uint32_t>(sizeof(value)));
   }
 

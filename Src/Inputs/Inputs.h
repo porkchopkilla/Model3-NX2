@@ -227,6 +227,11 @@ public:
   std::shared_ptr<CSwitchInput> fishingSelect;
   std::shared_ptr<CAnalogInput> fishingTension;
 
+  // Desert Tank (Model 2): the gun barrel, 80 in the middle, and the two guns
+  std::shared_ptr<CAxisInput> heightLever;
+  std::shared_ptr<CSwitchInput> desertTankMachineGun;
+  std::shared_ptr<CSwitchInput> desertTankCannon;
+
   /*
    * Creates a set of inputs with the given input system.
    */

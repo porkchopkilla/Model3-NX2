@@ -32,6 +32,8 @@
 #include <utility>
 #include <vector>
 
+struct Game;
+
 namespace GameSettings
 {
   enum Page { Video, Speed, Controls, Buttons, Sound, PageCount };
@@ -55,10 +57,12 @@ namespace GameSettings
   {
     bool aimed = false;                             // has something to aim
     bool gunGame = false;
-    const char *match = nullptr;                    // the setting for a game that draws a circle of its own
+    const char *match[2] = {};                      // the settings (one a player) for a game that draws a sight of its own
+    bool wheel = false;                             // a steering wheel with force feedback
     bool music = false;                             // has a music board with its own volume
     PadLayout::Group group = PadLayout::GroupCount; // whose buttons can be changed
     PadLayout::Hold hold = PadLayout::Pair;         // how player 1 holds the controller now
+    const Game *game = nullptr;                     // to list only the buttons it has
   };
 
   struct Line

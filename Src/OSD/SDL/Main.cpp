@@ -90,8 +90,10 @@
 #include "Debugger/SupermodelDebugger.h"
 #include "Graphics/Legacy3D/Legacy3D.h"
 #include "Graphics/New3D/New3D.h"
+#include "Graphics/Model1Render.h"
 #include "Model3/IEmulator.h"
 #include "Model3/Model3.h"
+#include "Model2/Model2.h"
 #include "OSD/Audio.h"
 #include "Graphics/New3D/VBO.h"
 #include "Graphics/SuperAA.h"
@@ -119,13 +121,16 @@
 #include "OSD/Switch/GameButtons.h"
 #include "OSD/Switch/GameSettings.h"
 #include "OSD/Switch/GameShare.h"
+#include "OSD/Switch/Model2Cabinet.h"
 #include "OSD/Switch/ControllerScreen.h"
 #include "OSD/Switch/IniUpdate.h"
 #include "OSD/Switch/DockedBoost.h"
 #include "OSD/Switch/Notice.h"
 #include "OSD/Switch/LogFiles.h"
 #include "OSD/Switch/RunState.h"
+#include "OSD/Switch/Rumble.h"
 #include "OSD/Switch/SideArt.h"
+#include "OSD/Switch/SightMatch.h"
 #include "OSD/Switch/ThreadStacks.h"
 #include "OSD/Switch/Handover.h"
 #include "OSD/Switch/StartAnew.h"
@@ -927,11 +932,25 @@ static bool LoadState(IEmulator *Model3, std::string file_path = std::string())
   return true;
 }
 
+#ifdef __SWITCH2__
+// Two linked cabinets have files of their own (GameShare.h). Empty: the game's.
+static std::string s_linkedNVRAM;
+#endif
+
+static std::string NVRAMFile(IEmulator *Model3)
+{
+#ifdef __SWITCH2__
+  if (!s_linkedNVRAM.empty())
+    return s_linkedNVRAM;
+#endif
+  return Util::Format() << FileSystemPath::GetPath(FileSystemPath::NVRAM) << Model3->GetGame().name << ".nv";
+}
+
 static void SaveNVRAM(IEmulator *Model3)
 {
   CBlockFile  NVRAM;
 
-  std::string file_path = Util::Format() << FileSystemPath::GetPath(FileSystemPath::NVRAM) << Model3->GetGame().name << ".nv";
+  std::string file_path = NVRAMFile(Model3);
   if (Result::OKAY != NVRAM.Create(file_path, "Supermodel NVRAM State", "Supermodel Version " SUPERMODEL_VERSION))
   {
     ErrorLog("Unable to save NVRAM to '%s'. Make sure directory exists!", file_path.c_str());
@@ -1095,7 +1114,7 @@ static bool LoadNVRAM(IEmulator *Model3)
   CBlockFile  NVRAM;
 
   // Generate file path
-  std::string file_path = Util::Format() << FileSystemPath::GetPath(FileSystemPath::NVRAM) << Model3->GetGame().name << ".nv";
+  std::string file_path = NVRAMFile(Model3);
 
   // Open and check to make sure format is correct
   if (Result::OKAY != NVRAM.Load(file_path))
@@ -1304,11 +1323,6 @@ static void DrawFpsOverlay(bool showFps, bool showScreen)
 #endif
 
 #ifdef __SWITCH2__
-// Laying our aim on the circle the game draws: which of the two points, -1: no
-static int matchPoint = -1;
-#endif
-
-#ifdef __SWITCH2__
 // The part of the window the game is drawn on: see the scissor box in
 // SetGLGeometry()
 static SidePicture::Layout SideLayout()
@@ -1341,9 +1355,9 @@ void EndFrameVideo()
 #endif
     s_crosshair->Update(currentInputs, videoInputs, xOffset, yOffset, xRes, yRes);
 #ifdef __SWITCH2__
-  if (aimInputs && !InGameMenu::IsOpen() && (matchPoint >= 0 || GamePresets::Circle()))
+  if (aimInputs && !InGameMenu::IsOpen() && (SightMatch::Active() || GamePresets::Circle()))
   {
-    const unsigned players = 1u | (SwitchPads::Get(1).connected ? 2u : 0u);
+    const unsigned players = SightMatch::Active() ? SightMatch::Circles() : 1u | (SwitchPads::Get(1).connected ? 2u : 0u);
     s_crosshair->UpdateAimCircles(players, currentInputs, aimInputs, xOffset, yOffset, xRes, yRes, 1.0f);
   }
 #endif
@@ -1463,7 +1477,37 @@ static void SaveMenuSettings(const std::vector<std::pair<std::string, std::strin
 // never replaced. Fill those in once, leaving anything the player chose.
 static void UpdateOldSettings(const Util::Config::Node &ini, Util::Config::Node *config)
 {
-  if (ini.TryGet("Model3NX2Config"))
+  const int version = ini.TryGet("Model3NX2Config") ? ini["Model3NX2Config"].ValueAsDefault<int>(2) : 1;
+  if (version >= 5)
+    return;
+  config->Set("Model3NX2Config", 5);
+  // How the sights of these games bend is built in now: Rail Chase 2 since version
+  // 4, Behind Enemy Lines since 5. A match from before that was a straight line,
+  // and would be laid on top of it.
+  static const struct { int since; const char *key; } bent[] = {
+    { 4, "AimMatchRchase2" }, { 4, "AimMatchRchase2P2" }, { 4, "AimMatchRchase2a" }, { 4, "AimMatchRchase2aP2" },
+    { 5, "AimMatchBel" }, { 5, "AimMatchBelP2" },
+  };
+  for (const auto &b : bent)
+  {
+    if (version < b.since && (*config)[b.key].ValueAsDefault<std::string>("none") != "none")
+    {
+      config->Set(b.key, std::string("none"));
+      printf("Settings: %s is not needed any more\n", b.key);
+    }
+  }
+  if (version >= 3)
+    return;
+  // Turning off "Best controls for each game" brought back how the players had
+  // aimed long before. Who noticed that set player 1 again; player 2, who may not
+  // have been there, was left with the stick.
+  if (!GamePresets::Controls(*config) && (*config)["AimSourceP1"].ValueAsDefault<int>(0) != SwitchAim::Stick &&
+      (*config)["AimSourceP2"].ValueAsDefault<int>(0) == SwitchAim::Stick)
+  {
+    config->Set("AimSourceP2", int(SwitchAim::Gyro));
+    printf("Settings: player 2 aims with the gyro again, as player 1 does not use the stick either\n");
+  }
+  if (version >= 2)
     return;
   static const struct { const char *key, *was, *now; } changes[] = {
     { "InputTrigger2",            "JOY2_BUTTON1", "JOY2_RZAXIS_POS,JOY2_BUTTON1" },
@@ -1481,7 +1525,60 @@ static void UpdateOldSettings(const Util::Config::Node &ini, Util::Config::Node 
 }
 #endif
 
-#ifdef SUPERMODEL_DEBUGGER
+// The renderers of the machine a game is for. Model 2 has only the 2D one, which
+// draws its 3D picture as well.
+static IRender2D *CreateRender2D(IEmulator *emulator)
+{
+  if (emulator->GetGame().platform == Game::PLATFORM_MODEL2)
+    return new CModel1Render();
+  return new CRender2D(s_runtime_config);
+}
+
+static IRender3D *CreateRender3D(IEmulator *emulator)
+{
+  if (emulator->GetGame().platform == Game::PLATFORM_MODEL2)
+    return nullptr;
+  if (s_runtime_config["New3DEngine"].ValueAs<bool>())
+    return new New3D::CNew3D(s_runtime_config, emulator->GetGame().name);
+  return new Legacy3D::CLegacy3D(s_runtime_config);
+}
+
+#ifdef __SWITCH2__
+// The wheel's force feedback becomes rumble (Rumble.h)
+static CWheelFeel::Board WheelBoardOf(IEmulator *emulator)
+{
+  if (CModel2 *model2 = dynamic_cast<CModel2 *>(emulator))
+  {
+    switch (model2->GetWheelBoard())
+    {
+    case CModel2::WheelBoard::Daytona:   return CWheelFeel::Board::Daytona;
+    case CModel2::WheelBoard::SegaRally: return CWheelFeel::Board::Rally;
+    case CModel2::WheelBoard::Indy500:   return CWheelFeel::Board::Indy;
+    default:                             return CWheelFeel::Board::None;
+    }
+  }
+  if (CModel3 *model3 = dynamic_cast<CModel3 *>(emulator))
+  {
+    CDriveBoard *const board = model3->GetDriveBoard();
+    if (board && board->IsAttached() && board->GetType() == Game::DRIVE_BOARD_WHEEL)
+      return CWheelFeel::Board::Forces;
+  }
+  return CWheelFeel::Board::None;
+}
+
+static void StartRumble(IEmulator *emulator)
+{
+  const CWheelFeel::Board board = WheelBoardOf(emulator);
+  Rumble::Start(board);
+  if (CModel2 *model2 = dynamic_cast<CModel2 *>(emulator))
+    model2->SetWheelListener(board != CWheelFeel::Board::None ? Rumble::Command : nullptr);
+  if (emulator->GetGame().inputs & Game::INPUT_VEHICLE)
+    InfoLog("Rumble: %s", board == CWheelFeel::Board::None ? "none, there is no wheel board in this game or its program is missing in the zip" :
+            board != CWheelFeel::Board::Forces || Rumble::WantsWheelBoard() ? "from the orders for the steering wheel" : "the wheel board is off");
+}
+#endif
+
+#ifdef SUPERMODEL_DEBUGGER
 int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *Inputs, COutputs *Outputs, std::shared_ptr<Debugger::CDebugger> Debugger)
 {
   std::shared_ptr<CLogger> oldLogger;
@@ -1515,6 +1612,7 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
   if (Result::OKAY != Model3->Init())
     return 1;
 #ifdef __SWITCH2__
+  Rumble::SetWantsWheelBoard(false);
   GameShare::Load(game, s_runtime_config, *rom_set, s_musicXMLFilePath.c_str());    // the second cabinet, at the same time
 #endif
   if (Model3->LoadGame(game, *rom_set) != Result::OKAY)
@@ -1536,13 +1634,11 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
 
   // Load NVRAM (NVRAM/<game>.nv, provided by the user or saved on exit)
 #ifdef __SWITCH2__
+  s_linkedNVRAM.clear();
   if (s_runtime_config["CabinetSetup"].ValueAsDefault<bool>(true) || GameShare::Active())
     SetUpCabinet(Model3, game);
   if (GameShare::Active())
-  {
-    const std::string folder = FileSystemPath::GetPath(FileSystemPath::NVRAM);
-    GameShare::GiveCabinet(game, folder + game.name + ".nv", folder + "GameShare/" + game.name + ".nv");
-  }
+    s_linkedNVRAM = GameShare::GiveCabinets(game, FileSystemPath::GetPath(FileSystemPath::NVRAM));
 #else
   FixGunCalibration(game);
 #endif
@@ -1600,15 +1696,15 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
   const PadLayout::Group buttonGroup = GameButtons::GroupOf(game);
   GameButtons::Configure(s_runtime_config, buttonGroup);
   const bool aimGun = !!(game.inputs & (Game::INPUT_GUN1 | Game::INPUT_ANALOG_GUN1));
-  const bool aimGame = aimGun || !!(game.inputs & Game::INPUT_ANALOG_JOYSTICK);
+  const bool aimGame = buttonGroup == PadLayout::Shooting;
   aimInputs = aimGun ? Inputs : nullptr;
   if (aimGame)
   {
     const SwitchAim::Settings aim = ReadAimSettings(s_runtime_config);
     SwitchAim::Configure(aim);
     static const char *const names[] = { "stick", "gyro", "mouse" };
-    InfoLog("Aim: player 1 %s, player 2 %s, circle %s", names[std::clamp(aim.source[0], 0, 2)], names[std::clamp(aim.source[1], 0, 2)],
-            GamePresets::Circle() ? "on" : "the game's own");
+    InfoLog("Aim: player 1 %s, player 2 %s (%s), circle %s", names[std::clamp(aim.source[0], 0, 2)], names[std::clamp(aim.source[1], 0, 2)],
+            SwitchPads::Get(1).connected ? "is there" : "is not there", GamePresets::Circle() ? "on" : "the game's own");
   }
 #endif
 
@@ -1635,8 +1731,8 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
 #endif
   SuperAA* superAA = new SuperAA(aaValue, CRTcolors, renderScale, renderScaleFilter);
   superAA->Init(totalXRes, totalYRes);  // pass actual frame sizes here
-  CRender2D *Render2D = new CRender2D(s_runtime_config);
-  IRender3D *Render3D = s_runtime_config["New3DEngine"].ValueAs<bool>() ? ((IRender3D *) new New3D::CNew3D(s_runtime_config, Model3->GetGame().name)) : ((IRender3D *) new Legacy3D::CLegacy3D(s_runtime_config));
+  IRender2D *Render2D = CreateRender2D(Model3);
+  IRender3D *Render3D = CreateRender3D(Model3);
 
   UpscaleMode upscaleMode = (UpscaleMode)s_runtime_config["UpscaleMode"].ValueAs<int>();
 
@@ -1695,13 +1791,14 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
 
     superAA = new SuperAA(aaValue, CRTcolors, renderScale, renderScaleFilter);
     superAA->Init(totalXRes, totalYRes);
-    Render2D = new CRender2D(s_runtime_config);
-    Render3D = new New3D::CNew3D(s_runtime_config, Model3->GetGame().name);
+    Render2D = CreateRender2D(Model3);
+    Render3D = CreateRender3D(Model3);
     if (Result::OKAY != Render2D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID(), upscaleMode) ||
-        Result::OKAY != Render3D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID()))
+        (Render3D && Result::OKAY != Render3D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID())))
       return Result::FAIL;
     Model3->AttachRenderers(Render2D, Render3D, superAA);
-    Render3D->UploadTextures(0, 0, 0, 2048, 2048);      // all of them: the new one has none
+    if (Render3D)
+      Render3D->UploadTextures(0, 0, 0, 2048, 2048);    // all of them: the new one has none
     InfoLog("Pause menu: new picture, %ux%u at %u,%u in a window of %ux%u, %.0f ms", xRes, yRes, xOffset, yOffset, totalXRes, totalYRes, double(SwitchProfile::NowNs() - began) / 1e6);
     return Result::OKAY;
   };
@@ -1723,12 +1820,18 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
     aim.picture[3] = float(yRes);
     return aim;
   };
+  auto readMatch = [&]() {
+    for (int player = 0; player < 2; player++)
+      GameButtons::SetMatch(player, GameButtons::SavedMatch(game, player, s_runtime_config));
+    if (aimGun && GameButtons::MatchKey(game, 0))
+      InfoLog("The game's own sight: player 1 %s, player 2 %s", GameButtons::MatchFrom(game, 0, s_runtime_config), GameButtons::MatchFrom(game, 1, s_runtime_config));
+  };
   // Carries out what a setting needs. Returns false if there is no picture any more.
   auto applyEffects = [&](unsigned effects) {
     if (effects & GameSettings::Pads)
       GameButtons::Configure(s_runtime_config, buttonGroup);
     if (effects & GameSettings::Matched)
-      GameButtons::SetMatch(GameButtons::Match());
+      readMatch();
     if (effects & (GameSettings::Aiming | GameSettings::Pads))
       SwitchAim::Configure(ReadAimSettings(s_runtime_config));
     if (effects & GameSettings::Clocks)
@@ -1757,12 +1860,6 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
     return true;
   };
 #endif
-#ifdef __SWITCH2__
-  auto readMatch = [&]() {
-    const char *key = GameButtons::MatchKey(game);
-    GameButtons::SetMatch(key ? GameButtons::ReadMatch(s_runtime_config[key].ValueAsDefault<std::string>("none")) : GameButtons::Match());
-  };
-#endif
 #ifdef __SWITCH__
   auto openMenu = [&]() {
     s_pausedBeforeMenu = paused;
@@ -1774,20 +1871,22 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
     paused = true;
     InGameMenu::AimOptions aimOptions;
 #ifdef __SWITCH2__
-    if (matchPoint >= 0)
+    if (SightMatch::Active())
     {
-      InfoLog("Matching the game's circle: given up.");
+      InfoLog("Matching the game's sight: given up.");
+      SightMatch::Stop();
       readMatch();
     }
-    matchPoint = -1;
-    GameButtons::HoldGun(false);
     aimOptions = menuAim();
     GameSettings::Context context;
     context.aimed = aimGame;
     context.gunGame = aimGun;
     context.music = !Model3->GetGame().mpeg_board.empty();
     context.group = buttonGroup;
-    context.match = aimGun ? GameButtons::MatchKey(game) : nullptr;
+    context.game = &game;
+    context.wheel = WheelBoardOf(Model3) != CWheelFeel::Board::None;
+    for (int player = 0; player < 2; player++)
+      context.match[player] = aimGun ? GameButtons::MatchKey(game, player) : nullptr;
     for (int player = 0; player < SwitchAim::kPlayers; player++)
     {
       const std::string aim = SwitchAim::Describe(player);
@@ -1803,51 +1902,22 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
   };
 #endif
 #ifdef __SWITCH2__
-  /*
-   * L.A. Machineguns and The Ocean Hunter draw a circle of their own. Is it not
-   * where the player aims, the gun is held still at two points, and the player
-   * lays our circle on the game's each time.
-   */
-  constexpr float kMatchGun[2] = { 0.3f, 0.7f };
-  constexpr int kMatchSettles = 90;       // frames until the game's circle has arrived
-  float matchAt[2][2] = {};
-  int matchFrames = 0;
+  // Laying our circle on the sight that the game draws
   auto updateMatch = [&]() {
-    matchFrames++;
-    GameButtons::HoldGun(true, kMatchGun[matchPoint], kMatchGun[matchPoint]);
-    const bool ready = matchFrames >= kMatchSettles;
-    const std::string step = std::to_string(matchPoint + 1) + " of 2: ";
-    InGameMenu::ShowMessage((step + (ready ? "put the red circle on the game's own circle and shoot.\nIt stands still meanwhile. To stop: pause menu."
-                                           : "wait until the game's own circle stands still.\nTo stop: pause menu.")).c_str(), 1);
-    float x, y;
-    if (!ready || !GameButtons::Pressed(0, PadLayout::Shoot) || !GameButtons::AimPoint(0, x, y))
-      return;
-    matchAt[matchPoint][0] = x;
-    matchAt[matchPoint][1] = y;
-    InfoLog("Matching the game's circle: the gun at %.2f, %.2f; the circle at %.3f, %.3f", kMatchGun[matchPoint], kMatchGun[matchPoint], x, y);
-    matchFrames = 0;
-    if (++matchPoint < 2)
-      return;
-    matchPoint = -1;
-    GameButtons::HoldGun(false);
-    GameButtons::Match match;
-    if (!GameButtons::SolveMatch(kMatchGun, matchAt, match))
-    {
-      InGameMenu::ShowMessage("That does not fit together. Nothing has changed.", 4);
-      return;
-    }
-    const std::string text = GameButtons::MatchText(match);
-    const char *key = GameButtons::MatchKey(game);
-    GameSettings::SetText(key, text, s_runtime_config);
-    SaveMenuSettings(GameSettings::TakeChanges());
-    GameButtons::SetMatch(match);
-    InGameMenu::ShowMessage("Matched. The game's circle now goes where you point.", 4);
+    const SightMatch::Step step = SightMatch::Frame();
+    InGameMenu::ShowMessage(step.message.c_str(), step.seconds);
+    for (const auto &setting : step.settings)
+      GameSettings::SetText(setting.first, setting.second, s_runtime_config);
+    if (!step.settings.empty())
+      SaveMenuSettings(GameSettings::TakeChanges());
+    if (step.done)
+      readMatch();
   };
 #endif
 
   if (Result::OKAY != Render2D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID(), upscaleMode))
     goto QuitError;
-  if (Result::OKAY != Render3D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID()))
+  if (Render3D && Result::OKAY != Render3D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID()))
     goto QuitError;
 
   Model3->AttachRenderers(Render2D,Render3D, superAA);
@@ -1858,8 +1928,14 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
   // Reset emulator
 #ifdef __SWITCH2__
   RunState::Step(RunState::Stage::Starting, "running the first frame");
+  // Not with two linked cabinets: their wheels would have to be checked at the
+  // same time, and one waits for the other
+  Rumble::SetWantsWheelBoard(!GameShare::Active() && s_runtime_config[Rumble::kSetting].ValueAsDefault<int>(Rumble::Normal) > Rumble::Off);
 #endif
   Model3->Reset();
+#ifdef __SWITCH2__
+  StartRumble(Model3);
+#endif
 
   // Load initial save state if requested
   if (!initialState.empty())
@@ -1922,10 +1998,9 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
   }
 #endif
 #ifdef __SWITCH2__
+  SightMatch::Stop();
   readMatch();
-  GameButtons::HoldGun(false);
-  matchPoint = -1;
-  GameShare::Go(s_runtime_config);
+  GameShare::Go(s_runtime_config, Model3);
 #endif
   while (!quit)
   {
@@ -1933,6 +2008,8 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
     if (!Inputs->Poll(&game, xOffset, yOffset, xRes, yRes))
       quit = true;
 #ifdef __SWITCH2__
+    Rumble::Update(s_runtime_config[Rumble::kSetting].ValueAsDefault<int>(Rumble::Normal), !paused && !InGameMenu::IsOpen(),
+                   Inputs->steering ? (float(Inputs->steering->value) - 128.0f) / 128.0f : 0.0f);
     SwitchPads::Update();
 
     // Every controller is gone, for 3 seconds: ask for one. SDL would do that
@@ -1967,9 +2044,10 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
 
     GameShare::Pause(paused);
     {
-      const std::string news = GameShare::Update(s_runtime_config);
+      int seconds = 6;
+      const std::string news = GameShare::Update(s_runtime_config, Inputs->test[0]->value != 0, seconds);
       if (!news.empty() && !InGameMenu::IsOpen())
-        InGameMenu::ShowMessage(news.c_str(), 6);
+        InGameMenu::ShowMessage(news.c_str(), seconds);
     }
 
     firstFrames("the gyro");
@@ -1987,7 +2065,7 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
       openMenu();
       InGameMenu::OnlyTarget();
     }
-    if (matchPoint >= 0 && !paused)
+    if (SightMatch::Active() && !paused)
       updateMatch();
     GameButtons::Apply(game, Inputs);
 #endif
@@ -2094,11 +2172,7 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
       {
 #ifdef __SWITCH2__
         if (action == InGameMenu::Action::MatchCircle)
-        {
-          matchPoint = 0;
-          matchFrames = 0;
-          GameButtons::SetMatch(GameButtons::Match());      // the gun as it comes
-        }
+          SightMatch::Begin(game);
         SaveMenuSettings(GameSettings::TakeChanges());
         SaveMenuSettings(SwitchAim::TakeFound());     // what the target has told about the gyro
         menuEffects = 0;
@@ -2186,7 +2260,7 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
         SetAudioEnabled(true);
       }
 
-      puts("Model 3 reset.");
+      printf("%s reset.\n", game.HardwareName().c_str());
     }
     else if (Inputs->uiPause->Pressed())
     {
@@ -2230,11 +2304,11 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
 
       // Recreate renderers and attach to the emulator
       superAA->Init(totalXRes, totalYRes);
-      Render2D = new CRender2D(s_runtime_config);
+      Render2D = CreateRender2D(Model3);
 
       if (Result::OKAY != Render2D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID(), upscaleMode))
         goto QuitError;
-      if (Result::OKAY != Render3D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID()))
+      if (Render3D && Result::OKAY != Render3D->Init(RenderSize(xOffset), RenderSize(yOffset), RenderSize(xRes), RenderSize(yRes), RenderSize(totalXRes), RenderSize(totalYRes), superAA->GetTargetID()))
         goto QuitError;
 
       Model3->AttachRenderers(Render2D, Render3D, superAA);
@@ -2434,6 +2508,32 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
         s_timing.frame += t.frameTicks;
         s_timing.n++;
       }
+      // The same for Model 2. The parts of the main board are not measured in
+      // each frame: that would take time itself.
+      struct Model2Sums { CModel2::Timings all; double maxBoard = 0, maxRender = 0; uint64_t polygons = 0; unsigned n = 0, parts = 0; };
+      static Model2Sums s_timing2;
+      if (CModel2 *M = dynamic_cast<CModel2 *>(Model3))
+      {
+        const CModel2::Timings t = M->GetTimings();
+        s_timing2.all.board += t.board;     s_timing2.maxBoard = std::max(s_timing2.maxBoard, double(t.board));
+        s_timing2.all.render += t.render;   s_timing2.maxRender = std::max(s_timing2.maxRender, double(t.render));
+        s_timing2.all.sound += t.sound;
+        s_timing2.all.wait += t.wait;
+        s_timing2.polygons += t.polygons;
+        s_timing2.all.i960Busy += t.i960Busy;
+        s_timing2.all.coprocessorBusy += t.coprocessorBusy;
+        s_timing2.n++;
+        if (t.parts)
+        {
+          s_timing2.all.i960 += t.i960;
+          s_timing2.all.coprocessor += t.coprocessor;
+          s_timing2.all.geometry += t.geometry;
+          s_timing2.all.tilemaps += t.tilemaps;
+          s_timing2.all.pictureWait += t.pictureWait;
+          s_timing2.all.pictureThread = t.pictureThread;
+          s_timing2.parts++;
+        }
+      }
 #endif
       uint64_t measurementTicks = currentFPSTicks - prevFPSTicks;
       if (measurementTicks >= s_perfCounterFrequency) // update FPS every 1 second (s_perfCounterFrequency is how many perf ticks in one second)
@@ -2454,6 +2554,19 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
                     double(s_timing.snd) / s_timing.n, double(s_timing.drv) / s_timing.n,
                     double(s_timing.frame) / s_timing.n);
           s_timing = SwitchTimingSums();
+          if (s_timing2.n)
+          {
+            const CModel2::Timings &t = s_timing2.all;
+            const double n = s_timing2.n, parts = std::max(s_timing2.parts, 1u);
+            char pictureThread[64] = "";
+            if (s_timing2.all.pictureThread)
+              snprintf(pictureThread, sizeof(pictureThread), " (both on another core, waited for %.1f)", s_timing2.all.pictureWait / parts);
+            InfoLog("Time per frame (ms, budget %.1f): main board %.1f (max %.1f), of it i960 %.1f (busy %.0f%%), coprocessor %.1f (busy %.0f%%), geometry %.1f, tilemaps %.1f%s; "
+                    "render %.1f (max %.1f), sound %.1f, waiting for the board %.1f; polygons %.0f",
+                    1e6 / double(GetDesiredRefreshRateMilliHz()), t.board / n, s_timing2.maxBoard, t.i960 / parts, 100.0 * t.i960Busy / n, t.coprocessor / parts, 100.0 * t.coprocessorBusy / n, t.geometry / parts, t.tilemaps / parts, pictureThread,
+                    t.render / n, s_timing2.maxRender, t.sound / n, t.wait / n, double(s_timing2.polygons) / n);
+          }
+          s_timing2 = Model2Sums();
           SwitchProfile::Report();
 #ifdef __SWITCH2__
           SwitchDisplay::Report();
@@ -2491,6 +2604,7 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
   InfoLog("Stopping emulation...");
 #ifdef __SWITCH2__
   RunState::Step(RunState::Stage::Closing, "closing " + game.name);
+  Rumble::Stop();
   GameShare::Stop();
 #endif
   Model3->PauseThreads();
@@ -2523,6 +2637,14 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
   }
 #endif // SUPERMODEL_DEBUGGER
 
+#ifdef __SWITCH2__
+  // What is set in the test menu, so that more of it can be set for the players
+  if (CModel2 *model2 = dynamic_cast<CModel2 *>(Model3))
+  {
+    if (s_linkedNVRAM.empty())                    // (GameShare has done so)
+      Model2Cabinet::Report(model2, "Cabinet settings");
+  }
+#endif
   // Save NVRAM
   InfoLog("Saving NVRAM...");
   SaveNVRAM(Model3);
@@ -2542,6 +2664,7 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Model3, CInputs *In
   // Quit with an error
 QuitError:
 #ifdef __SWITCH2__
+  Rumble::Stop();
   DockedBoost::Stop();
 #endif
   delete Render2D;
@@ -2693,6 +2816,10 @@ Util::Config::Node DefaultConfig()
 #endif
   config.Set("GPUMultiThreaded", true, "Core");
   config.Set("IdleSkip", true, "Core");
+  // CModel2
+  config.Set("HighLevelGeometrizer", true, "Core");
+  config.Set("Transparency", 0, "Video", 0, 0, { 0,1,2 });      // 0 original, 1 moire, 2 blend
+  config.Set("Model2Quads", true, "Video");
   // 2D and 3D graphics engines
   config.Set("MultiTexture", false, "Legacy3D");
   config.Set<std::string>("VertexShader", "", "Legacy3D", "", "");
@@ -2767,7 +2894,7 @@ Util::Config::Node DefaultConfig()
   ControlsScreen::AddSettings(&config);
   GamePresets::AddSettings(&config);
   GameButtons::AddSettings(&config);                 // Buttons tab (ButtonsTab.cpp)
-  config.Set("Model3NX2Config", 2, "Controller");    // settings file version, see UpdateOldSettings()
+  config.Set("Model3NX2Config", 5, "Controller");    // settings file version, see UpdateOldSettings()
 #endif
   config.Set("Crosshairs", int(0), "Video", 0, 0, { 0,1,2,3 });
   config.Set<std::string>("CrosshairStyle", "vector", "Video", "", "", { "bmp","vector" });
@@ -3761,7 +3888,7 @@ int main(int argc, char **argv)
 #if defined(__SWITCH2__) && defined(HAVE_PPC_JIT)
   // The recompiler's code memory now, while nothing else of a game runs, and
   // not in the middle of the first frame
-  if (rom_specified && s_runtime_config["PowerPCJit"].ValueAsDefault<bool>(true))
+  if (rom_specified && game.platform == Game::PLATFORM_MODEL3 && s_runtime_config["PowerPCJit"].ValueAsDefault<bool>(true))
   {
     step("getting code memory from kaiHEN");
     ppc_set_jit_enabled(true);
@@ -3769,9 +3896,13 @@ int main(int argc, char **argv)
     if (GameShare::Wanted(s_runtime_config, game))
     {
       step("getting code memory for the second cabinet");
-      GameShare::Prepare();
+      GameShare::Prepare(game);
     }
   }
+#endif
+#ifdef __SWITCH2__
+  if (rom_specified && game.platform == Game::PLATFORM_MODEL2 && GameShare::Wanted(s_runtime_config, game))
+    GameShare::Prepare(game);
 #endif
 
   // Initialize SDL (individual subsystems get initialized later)
@@ -3799,6 +3930,8 @@ int main(int argc, char **argv)
 
 #ifdef __SWITCH2__
   step("setting up the window");
+  if (game.platform == Game::PLATFORM_MODEL2)     // its renderer needs what the new engine needs
+    s_runtime_config.Get("New3DEngine").SetValue(true);
   if (!s_runtime_config["New3DEngine"].ValueAs<bool>())
     ControlsScreen::Close();            // that one gets an OpenGL context of its own
 #endif
@@ -3820,10 +3953,15 @@ int main(int argc, char **argv)
       goto Exit;
   }
 
-  // Create Model 3 emulator
+  // Create the emulator of the game's machine
 #ifdef __SWITCH2__
-  step("creating the emulator and its recompiler");
+  step(game.platform == Game::PLATFORM_MODEL2 ? "creating the Model 2 emulator" : "creating the emulator and its recompiler");
+  if (s_runtime_config["NoWhiteFlash"].ValueAsDefault<bool>(false))
+    GameLoader::ApplyPatchSet(&rom_set, game, "no_white_flash");
 #endif
+  if (game.platform == Game::PLATFORM_MODEL2)
+    Model3 = new CModel2(s_runtime_config);
+  else
 #ifdef DEBUG
   Model3 = s_gfxStatePath.empty() ? static_cast<IEmulator *>(new CModel3(s_runtime_config)) : static_cast<IEmulator *>(new CModel3GraphicsState(s_runtime_config, s_gfxStatePath));
 #else
@@ -3945,9 +4083,11 @@ int main(int argc, char **argv)
   // Fire up Supermodel
 #ifdef HAVE_PPC_JIT
   ppc_set_jit_enabled(s_runtime_config["PowerPCJit"].ValueAsDefault<bool>(true));
-  InfoLog("PowerPC recompiler: %s", s_runtime_config["PowerPCJit"].ValueAsDefault<bool>(true) ? "on" : "off (interpreter)");
+  if (game.platform == Game::PLATFORM_MODEL3)
+    InfoLog("PowerPC recompiler: %s", s_runtime_config["PowerPCJit"].ValueAsDefault<bool>(true) ? "on" : "off (interpreter)");
   ppc_set_jit_native_fp(s_runtime_config["JitNativeFP"].ValueAsDefault<bool>(true));
-  InfoLog("Recompiler floating point: %s", s_runtime_config["JitNativeFP"].ValueAsDefault<bool>(true) ? "native" : "interpreter");
+  if (game.platform == Game::PLATFORM_MODEL3)
+    InfoLog("Recompiler floating point: %s", s_runtime_config["JitNativeFP"].ValueAsDefault<bool>(true) ? "native" : "interpreter");
   ppc_set_jit_inline_dec(s_runtime_config["JitInlineDEC"].ValueAsDefault<bool>(true));
   ppc_set_jit_chain_indirect(s_runtime_config["JitChainIndirect"].ValueAsDefault<bool>(true));
 #ifdef __SWITCH__

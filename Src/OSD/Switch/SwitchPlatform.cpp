@@ -127,6 +127,16 @@ static void UpdateBundledFiles(const std::string &root)
         crc = bundledCrc;
       fprintf(stderr, "%s: replaced by the one of this version\n", file);
     }
+    // A list the player changed stays. One from before the Model 2 games would
+    // hide them all, though: it is kept under another name.
+    else if (crc != bundledCrc && std::strcmp(file, "Games.xml") == 0 && installed.find("Sega Model 2") == std::string::npos)
+    {
+      const std::string old = root + "/Config/Games-before-1.1.xml";
+      remove(old.c_str());
+      if (rename(dest.c_str(), old.c_str()) == 0 && CopyFile(std::string("romfs:/Config/") + file, dest))
+        crc = bundledCrc;
+      fprintf(stderr, "Games.xml: had no Model 2 games. The old one is now Games-before-1.1.xml\n");
+    }
     char line[64];
     snprintf(line, sizeof(line), "%s %08lX\n", file, crc == bundledCrc ? crc : 0ul);
     updated += line;
@@ -302,7 +312,7 @@ int SwitchCoreForThread(const char *name)
 #ifdef __SWITCH2__
   // Six cores: the audio thread keeps core 2, and each board gets its own.
   // Core 5 is left to the graphics driver's threads, which are not pinned.
-  if (name && strcmp(name, "DriveBoard") == 0)
+  if (name && (strcmp(name, "DriveBoard") == 0 || strcmp(name, "Picture") == 0))    // (Model 3, Model 2)
     return 4;
   return 3;
 #else

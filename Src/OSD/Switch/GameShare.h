@@ -36,6 +36,7 @@
 
 struct Game;
 struct SDL_Window;
+class IEmulator;
 class ROMSet;
 
 namespace GameShare
@@ -49,7 +50,8 @@ namespace GameShare
   bool Wanted(const Util::Config::Node &config, const Game &game);
 
   // Memory for the second recompiler, before anything else of the game runs
-  void Prepare();
+  // (Model 2 has none, but is prepared all the same)
+  void Prepare(const Game &game);
   // Tells what to do, shows the system's screen where the other console joins,
   // and what went wrong if it did. True: somebody has joined, so the game
   // starts with two cabinets. running: false if the program is being closed.
@@ -63,16 +65,22 @@ namespace GameShare
   void Load(const Game &game, const Util::Config::Node &config, const ROMSet &roms, const char *music);
   // Waits until it has the ROMs. False: something is wrong, the first copy plays alone.
   bool Loaded();
-  // file: the first cabinet's settings (.nv). The second gets the same ones,
-  // but for its place in the link.
-  bool GiveCabinet(const Game &game, const std::string &file, const std::string &copy);
-  void Go(const Util::Config::Node &config);
+  // folder: where the cabinets' settings are (.nv). A Model 3 cabinet is set up
+  // anew each time: the second one gets the first one's settings, but for its
+  // place in the link. Two linked Model 2 cabinets have settings of their own,
+  // which begin as a copy of the ones for playing alone and are kept.
+  // Returns the file of the first cabinet, to be loaded now and saved later.
+  std::string GiveCabinets(const Game &game, const std::string &folder);
+  // The first cabinet has read its settings and is about to run
+  void Go(const Util::Config::Node &config, IEmulator *emulator);
 
-  // While a game runs. Update(): once per frame. Returns something to tell the
-  // player, once, or nothing.
+  // While a game runs. Update(): once per frame, before it. Returns something
+  // to tell the player for so many seconds, or nothing. test: the button that
+  // opens the test menu is held.
   void Pause(bool paused);
-  std::string Update(const Util::Config::Node &config);
+  std::string Update(const Util::Config::Node &config, bool test, int &seconds);
 
+  // Before the first cabinet's settings are saved and it is deleted
   void Stop();
 }
 

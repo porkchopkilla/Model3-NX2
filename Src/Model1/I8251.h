@@ -26,7 +26,7 @@
  * 0xC40000 and the sound board's T82C51 at 0xC20000.
  *
  * Based on original work by smf and Robbbert in MAME. Portions Copyright (c)
- * smf and Robbbert, used under the BSD 3-Clause License: see Docs/README.txt.
+ * smf and Robbbert, used under the BSD 3-Clause License: see Docs/licenses/mame.txt.
  *
  * Ported to Supermodel from MAME (src/devices/machine/i8251.cpp, src/devices/machine/i8251.h,
  * with the parts of src/emu/diserial.cpp it relies on).

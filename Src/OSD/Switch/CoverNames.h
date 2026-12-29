@@ -55,10 +55,11 @@ namespace CoverNames
   // if it fits no game, or fits several equally well.
   std::vector<std::string> SetsFor(const std::string &title, const std::map<std::string, Game> &games, const std::set<std::string> &installed);
 
-  // For artwork that is made for Model 3 games only, where short names are
+  // For artwork that is made for these machines only, where short names are
   // clear: "VF3TB", "Daytona 2 PE". How well a picture with this name suits a
   // game: 0 not at all, 1 a near relative, 2 its parent, 3 the same game in
-  // another version, 4 this very version.
+  // another version, 4 this very version, 5 and 6 the same by the name of the
+  // ROM set.
   int Suits(const std::string &name, const Game &game, const std::map<std::string, Game> &games);
 
   // Goes through the folder. A picture that was there under the new name is

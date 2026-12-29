@@ -3027,13 +3027,15 @@ static void emit_rn_guard_end(Arm64Emitter &e, uint32_t *to_slow, uint32_t op, u
 }
 
 // Stores the result of fctiw/fctiwz like the interpreter: W0 = int32 result
-// (saturated, NaN -> 0); D0 = source. Below `low_limit` the interpreter
+// (saturated; NaN -> the minimum); D0 = source. Below `low_limit` the interpreter
 // stores the minimum sign-extended (0xFFFFFFFF80000000), otherwise the 32-bit
 // value zero-extended.
 static void emit_store_fctiw_result(Arm64Emitter &e, int rD, double low_limit, bool limit_inclusive)
 {
-    e.STR_X(W0, PPC_PTR, (uint32_t)(OFF_FPR + rD * 8));     // zero-extended (32-bit write)
     e.MOV_W32(W1, 0x80000000u);
+    e.FCMP_D(D0, D0);
+    e.CSEL_W(W0, W1, W0, A64_VS);                           // FCVTZS makes 0 of a NaN
+    e.STR_X(W0, PPC_PTR, (uint32_t)(OFF_FPR + rD * 8));     // zero-extended (32-bit write)
     e.CMP_W(W0, W1);
     uint32_t *done1 = e.emit_B_COND_placeholder(A64_NE);
     uint64_t bits;

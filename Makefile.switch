@@ -141,6 +141,31 @@ SOURCES_CXX := \
 	Src/OSD/Switch/SwitchProfile.cpp \
 	Src/OSD/Switch/InGameMenu.cpp
 
+# Sega Model 2, from Supermodel (see Src/Model2/Model2.h)
+MODEL2_CXX := \
+	Src/Model2/Model2.cpp \
+	Src/Model2/Model2Comm.cpp \
+	Src/Model2/Model2Video.cpp \
+	Src/Model2/Sega315_5838.cpp \
+	Src/Model1/Model1Geometry.cpp \
+	Src/Model1/Model1SoundBoard.cpp \
+	Src/Model1/Model1Tilemap.cpp \
+	Src/Model1/YM3438.cpp \
+	Src/CPU/I960/I960.cpp \
+	Src/CPU/I960/I960Disasm.cpp \
+	Src/CPU/MB86233/MB86233.cpp \
+	Src/CPU/MB86233/MB86233Disasm.cpp \
+	Src/CPU/MB86235/MB86235.cpp \
+	Src/CPU/MB86235/MB86235Disasm.cpp \
+	Src/CPU/SHARC/SHARC.cpp \
+	Src/CPU/SHARC/SHARCDisasm.cpp \
+	Src/Graphics/Model1Render.cpp \
+	Src/Sound/MultiPCM.cpp \
+	Src/Pkgs/ymfm/ymfm_opn.cpp \
+	Src/Pkgs/ymfm/ymfm_adpcm.cpp \
+	Src/Pkgs/ymfm/ymfm_ssg.cpp
+SOURCES_CXX += $(MODEL2_CXX)
+
 ifneq ($(strip $(NO_JIT)),1)
 SOURCES_CXX += Src/CPU/PowerPC/Jit/JitArm64.cpp
 endif
@@ -257,6 +282,10 @@ $(BUILD)/obj/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	@echo $<
 	@$(CXX) -MMD -MP $(CXXFLAGS) -c $< -o $@
+
+# The processors of the Model 2 need exact arithmetic (infinities, NaNs, no
+# products and sums made into one)
+$(MODEL2_CXX:%.cpp=$(BUILD)/obj/%.o): CXXFLAGS += -fno-fast-math -ffp-contract=off
 
 clean:
 	@echo clean ...
